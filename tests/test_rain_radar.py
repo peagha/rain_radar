@@ -197,10 +197,81 @@ async def test_no_rain_nearby(hass, radar):
     assert hass.states.get("sensor.home_nearest_rain").state == "unknown"
 
 
-async def test_clouds(hass, radar):
-    radar.serve((dt_util.utcnow(), []), clouds={"current": {"cloud_cover": 83}})
+def sky(cloudy, rest=(0, 192, 0)):
+    """Return a satellite image with this many cloudy rows out of 30."""
+    image = Image.new("RGB", (30, 30), rest)
+    image.paste((255, 255, 255), (0, 0, 30, cloudy))
+    return image
+
+
+@pytest.mark.parametrize(
+    ("image", "state"),
+    [
+        (sky(30), "100"),
+        (sky(12), "40"),
+        (sky(12, (0, 0, 255)), "40"),
+        (sky(0), "0"),
+        (sky(0, (0, 0, 0)), "unavailable"),  # outside what the satellite sees
+    ],
+)
+async def test_clouds(hass, radar, image, state):
+    now = dt_util.utcnow()
+    radar.serve((now, []), clouds=(now - timedelta(minutes=25), image))
     await setup(hass)
-    assert hass.states.get("sensor.home_cloud_cover").state == "83.0"
+    assert hass.states.get("sensor.home_cloud_cover").state == state
+
+
+async def test_old_clouds_are_unavailable(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now, []), clouds=(now - timedelta(hours=2), sky(30)))
+    await setup(hass)
+    assert hass.states.get("sensor.home_cloud_cover").state == "unavailable"
+
+
+async def test_clouds_are_read_once_per_image(hass, radar, freezer, aioclient_mock):
+    now = dt_util.utcnow()
+    radar.serve((now, []), clouds=(now - timedelta(minutes=20), sky(30)))
+    await setup(hass)
+    aioclient_mock.mock_calls.clear()
+    await later(hass, freezer, minutes=11)
+    calls = [str(call[1]) for call in aioclient_mock.mock_calls]
+    assert sum("msg_fes/clm/ows" in call for call in calls) == 1
+    assert not any("geoserver/wms" in call for call in calls)
+    assert hass.states.get("sensor.home_cloud_cover").state == "100"
+
+
+async def frames_of(hass):
+    """Return how many frames the animation has, and its last one."""
+    image = await async_get_image(hass, "image.home_radar_forecast")
+    assert image.content_type == "image/gif"
+    with Image.open(io.BytesIO(image.content)) as animation:
+        animation.seek(animation.n_frames - 1)
+        return animation.n_frames, animation.convert("RGB")
+
+
+def is_rain(color):
+    """Tell the red of heavy rain from the map and the circle."""
+    red, green, blue = color
+    return red > 200 and 60 < green < 160 and blue < 130
+
+
+async def test_animation_moves_the_rain_here(hass, radar):
+    """Rain 36 km away at 36 km/h is overhead in the last frame, an hour later."""
+    radar.serve(*moving(dt_util.utcnow(), 54, 48, 42, 36))
+    await setup(hass)
+    count, last = await frames_of(hass)
+    assert count == 4 + 12
+    assert is_rain(last.getpixel((256, 256)))
+    assert not is_rain(last.getpixel((480, 256)))
+
+
+async def test_animation_without_a_forecast(hass, radar):
+    """When the movement is unclear, only the real radar is shown."""
+    now = dt_util.utcnow()
+    radar.serve((now - timedelta(minutes=10), blob(30, 0)), (now, blob(24, 0)))
+    await setup(hass)
+    count, _ = await frames_of(hass)
+    assert count == 2
 
 
 async def test_clouds_failing_leaves_the_rain_alone(hass, radar):
@@ -248,7 +319,8 @@ async def test_second_location_shares_the_download(hass, radar, aioclient_mock):
     assert hass.states.get(RAINING).state == "on"
     assert hass.states.get("binary_sensor.away_raining").state == "off"
     radar_calls = [c for c in aioclient_mock.mock_calls if "/v2/radar/" in str(c[1])]
-    assert len(radar_calls) == 1
+    # One image, and three more for the rain that can come from further away
+    assert len(radar_calls) == 4
 
 
 async def change(hass, entry, title, user_input):

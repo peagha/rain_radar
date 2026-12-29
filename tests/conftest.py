@@ -6,6 +6,7 @@ import re
 from PIL import Image
 import pytest
 
+from custom_components.rain_radar.clouds import CLOUDS_ABOUT_URL, CLOUDS_URL
 from custom_components.rain_radar.radar import RADAR_ZOOM, TILE, Spot
 
 HOME = (-23.5614, -46.6560)
@@ -18,9 +19,6 @@ HOST = "https://tilecache.rainviewer.com"
 @pytest.fixture(autouse=True)
 def _custom_integrations(enable_custom_integrations):
     """Let Home Assistant load the integration."""
-
-
-CLOUDS_URL = "https://api.open-meteo.com/v1/forecast"
 
 
 class FakeRadar:
@@ -40,13 +38,19 @@ class FakeRadar:
         for entry, (_, rain) in zip(past, frames, strict=True):
             self._serve_frame(entry["path"], rain)
         self.mock.get(
-            re.compile(r"https://tile\.openstreetmap\.org/9/\d+/\d+\.png"),
+            re.compile(r"https://tile\.openstreetmap\.org/11/\d+/\d+\.png"),
             content=png(Image.new("RGB", (TILE, TILE), (200, 220, 200))),
         )
         if clouds is None:
-            self.mock.get(CLOUDS_URL, status=500)
-        else:
-            self.mock.get(CLOUDS_URL, json=clouds)
+            self.mock.get(CLOUDS_ABOUT_URL, status=500)
+            return
+        time, image = clouds
+        self.mock.get(
+            CLOUDS_ABOUT_URL,
+            text=f'<Dimension name="time" default="{time:%Y-%m-%dT%H:%M:%SZ}" '
+            'units="ISO8601" nearestValue="1">',
+        )
+        self.mock.get(CLOUDS_URL, content=png(image))
 
     def _serve_frame(self, path, rain) -> None:
         url = f"{HOST}{path}/256/7/{{}}/{{}}/2/0_0.png"

@@ -11,8 +11,9 @@ Add as many locations as you like. Each one gets:
 | **Rain approaching** | On when it is dry, but rain should arrive within an hour |
 | **Rain expected at** | When it should arrive |
 | **Nearest rain** | How far away the nearest rain is, with its direction |
-| **Cloud cover** | How much of the sky is covered, in % (from a weather model, not the radar) |
-| **Radar** | A picture of the radar around the location |
+| **Cloud cover** | How much of the sky within 15 km is covered, in %, seen by the Meteosat satellite |
+| **Radar** | A picture of the radar, about 18 km in each direction near São Paulo's latitude |
+| **Radar forecast** | An animation of the last half hour, then the next hour as estimated (orange bar) |
 | **Radar time** | When the radar frame was made (diagnostic) |
 
 If the radar can't be read, the entities become **unavailable**. They never report "dry" because a download failed.
@@ -40,25 +41,30 @@ It takes the last 30 minutes of radar, works out where the rain is heading, and 
 
 Replayed on recorded radar from four Australian cities, about 2 out of 3 warnings came true within an hour, and half of the arrivals were predicted to within 8 minutes. It caught a little over half of all arrivals. That is a small sample, so expect different numbers where you live.
 
-It shows **unknown** when there is rain nearby but its movement isn't clear.
+It shows **unknown** when there is rain nearby but its movement isn't clear. The **Radar forecast** animation uses the same estimate, and leaves the forecast out in that case.
 
 ## Limits
 
 - Radar frames come every 10 minutes and arrive some minutes late, so a sudden storm can get there first.
 - Radar sees rain in the air. Some of it may never reach the ground, and very light rain can be missed.
-- The radar picture and the nearest rain cover about 70 km in each direction, less far from the equator.
+- The nearest rain is looked for up to about 70 km in each direction, less far from the equator.
 - Places without radar coverage look dry. Check the [RainViewer map](https://www.rainviewer.com) for yours first.
+- Clouds are only available where Meteosat can see: Europe, Africa, the Atlantic and most of South America. Its image is 20 to 40 minutes old, and high clouds can appear some kilometers from where they are.
 - The intensity is an estimate from the radar signal, not a measurement.
 
 ## Requests
 
-The radar is checked every 5 minutes. Locations that are close together share the same downloads, so a whole city usually needs one image every 10 minutes. The integration never downloads more than 40 radar images per update, well under RainViewer's limit of 100 requests a minute. Anything over that waits for the next update.
+The radar is checked every 5 minutes. Locations that are close together share the same downloads, so a whole city usually needs one to four images every 10 minutes. The integration never downloads more than 40 radar images per update, well under RainViewer's limit of 100 requests a minute. Anything over that waits for the next update.
+
+The satellite is checked every 10 minutes, with one small image per location when there is a new one.
+
+To refresh by hand, use the action `homeassistant.update_entity` on any of the sensors.
 
 ## Credits
 
-Weather data by [RainViewer](https://www.rainviewer.com), free for personal and educational use. Cloud cover by [Open-Meteo](https://open-meteo.com) (CC BY 4.0), free for non-commercial use. Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+Weather data by [RainViewer](https://www.rainviewer.com), free for personal and educational use. Cloud cover contains [EUMETSAT](https://view.eumetsat.int) Meteosat data. Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
 
-The integration only contacts these three services. RainViewer and OpenStreetMap see which map tiles are requested. Open-Meteo gets your locations rounded to about 1 km.
+The integration only contacts these three services. RainViewer and OpenStreetMap see which map tiles are requested. EUMETSAT is asked for an area of 30 km around each location, rounded to about 1 km.
 
 ## License
 

@@ -3,9 +3,10 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
-from typing import Any, override
+import re
+from typing import override
 
 import aiohttp
 from PIL import Image
@@ -17,7 +18,16 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .clouds import (
+    CLOUDS_ABOUT,
+    CLOUDS_ABOUT_URL,
+    CLOUDS_IMAGE,
+    CLOUDS_URL,
+    Clouds,
+    cloud_cover,
+)
 from .const import (
+    CLOUDS_MAX_AGE,
     CLOUDS_UPDATE_INTERVAL,
     CONF_MIN_INTENSITY,
     DOMAIN,
@@ -27,17 +37,24 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .radar import (
+    FORECAST_MINUTES,
+    FORECAST_STEP,
     MAP_ZOOM,
+    PICTURE,
     RADAR_ZOOM,
+    VIEW,
+    WIDE_VIEW,
     Reading,
     Spot,
     Tile,
     UnknownColorError,
+    animate,
     crop,
     decode,
     draw,
     intensity_at,
     look_around,
+    movement,
     rain_map,
 )
 
@@ -45,13 +62,17 @@ _LOGGER = logging.getLogger(__name__)
 
 INDEX_URL = "https://api.rainviewer.com/public/weather-maps.json"
 MAP_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-CLOUDS_URL = "https://api.open-meteo.com/v1/forecast"
 HEADERS = {
     "User-Agent": "HomeAssistant-RainRadar (+https://github.com/peagha/rain_radar)"
 }
 TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 type RainRadarConfigEntry = ConfigEntry[RainRadarCoordinator]
+
+
+def clock(time: datetime) -> str:
+    """Return the local time of day."""
+    return f"{dt_util.as_local(time):%H:%M}"
 
 
 @dataclass
@@ -106,10 +127,13 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             # The frames from before are still good until they are too old
             _LOGGER.debug("Using the radar frames from before: %s", err)
 
+        frames = self._newest_first()
         await self._async_download(
-            (frame.url, RADAR_ZOOM, frame.tiles) for frame in self._newest_first()
+            [(frame.url, RADAR_ZOOM, frame.tiles, VIEW) for frame in frames]
+            # Only for the forecast animation, so after everything else
+            + [(frames[0].url, RADAR_ZOOM, frames[0].tiles, WIDE_VIEW)]
         )
-        await self._async_download([(MAP_URL, MAP_ZOOM, self._map)])
+        await self._async_download([(MAP_URL, MAP_ZOOM, self._map, PICTURE)])
         return await self.hass.async_add_executor_job(self._read_all, dt_util.utcnow())
 
     def _newest_first(self) -> list[Frame]:
@@ -142,20 +166,20 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         }
 
     async def _async_download(
-        self, sources: Iterable[tuple[str, int, dict[Tile, Image.Image]]]
+        self, sources: Iterable[tuple[str, int, dict[Tile, Image.Image], int]]
     ) -> None:
         """Download the tiles that are still missing, up to the limit.
 
         Failures and what is over the limit are tried again at the next update.
         """
-        missing = [
-            (url.format(z=zoom, x=tile[0], y=tile[1]), tile, tiles)
-            for url, zoom, tiles in sources
+        missing = {
+            url.format(z=zoom, x=tile[0], y=tile[1]): (tile, tiles)
+            for url, zoom, tiles, across in sources
             for tile in sorted(
-                set().union(*(spot.tiles(zoom) for spot in self.spots.values()))
+                set().union(*(spot.tiles(zoom, across) for spot in self.spots.values()))
                 - tiles.keys()
             )
-        ]
+        }
 
         async def fetch(url: str, tile: Tile, tiles: dict[Tile, Image.Image]) -> None:
             try:
@@ -168,7 +192,12 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             except (aiohttp.ClientError, TimeoutError, OSError) as err:
                 _LOGGER.debug("Could not get %s: %s", url, err)
 
-        await asyncio.gather(*(fetch(*item) for item in missing[:MAX_DOWNLOADS]))
+        await asyncio.gather(
+            *(
+                fetch(url, *where)
+                for url, where in list(missing.items())[:MAX_DOWNLOADS]
+            )
+        )
 
     def _read_all(self, now: datetime) -> dict[str, Reading]:
         """Read and draw each location, from the frames that are complete there."""
@@ -177,9 +206,12 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             frames = []
             for frame in reversed(self._newest_first()):
                 try:
-                    frames.append((frame.time, crop(spot, RADAR_ZOOM, frame.tiles)))
+                    frames.append(
+                        (frame.time, crop(spot, RADAR_ZOOM, frame.tiles, VIEW))
+                    )
                 except KeyError:
                     continue
+                wide = crop(spot, RADAR_ZOOM, frame.tiles, WIDE_VIEW, allow_gaps=True)
             if not frames or frames[-1][0] < now - MAX_AGE:
                 continue
             time, radar = frames[-1]
@@ -189,11 +221,13 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 _LOGGER.warning("%s; the colour table may be out of date", err)
                 continue
             raining = intensity >= spot.min_intensity
+            maps = [(when, rain_map(image)) for when, image in frames]
+            speed = movement(maps, spot.km_per_pixel)
             approaching, arrival, distance, direction = look_around(
-                spot, [(when, rain_map(image)) for when, image in frames], now
+                spot, *maps[-1], speed, now
             )
             try:
-                base = crop(spot, MAP_ZOOM, self._map)
+                base = crop(spot, MAP_ZOOM, self._map, PICTURE)
             except KeyError:
                 base = None
             readings[key] = Reading(
@@ -207,15 +241,27 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 picture=draw(
                     spot, radar, base, f"{dt_util.as_local(time):%d/%m %H:%M}"
                 ),
+                animation=animate(
+                    spot,
+                    [(f"{clock(when)} radar", image) for when, image in frames],
+                    wide,
+                    speed,
+                    base,
+                    [
+                        (ahead, f"{clock(time + timedelta(minutes=ahead))} forecast")
+                        for ahead in range(
+                            FORECAST_STEP, FORECAST_MINUTES + 1, FORECAST_STEP
+                        )
+                    ],
+                ),
             )
         return readings
 
 
-class CloudCoordinator(DataUpdateCoordinator[dict[str, float]]):
-    """Holds the cloud cover of each location, in percent.
+class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):
+    """Holds what the Meteosat satellite sees at each location.
 
-    This comes from a weather model. It is separate, so that the rain keeps
-    working when it fails.
+    It is separate from the radar, so that the rain keeps working when it fails.
     """
 
     def __init__(
@@ -231,31 +277,54 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, float]]):
         )
         self._session = async_get_clientsession(hass)
         self._spots = spots
+        self._limit = asyncio.Semaphore(3)
+
+    async def _async_get(self, url: str, params: dict[str, str]) -> bytes:
+        async with self._session.get(
+            url, params=params, headers=HEADERS, timeout=TIMEOUT
+        ) as response:
+            response.raise_for_status()
+            return await response.read()
 
     @override
-    async def _async_update_data(self) -> dict[str, float]:
-        """Get all locations in one request."""
+    async def _async_update_data(self) -> dict[str, Clouds]:
+        """Read the newest satellite image, unless it was read before."""
         if not self._spots:
             return {}
-        # Rounded to about 1 km, the model is coarser than that
-        places = self._spots.values()
-        params = {
-            "latitude": ",".join(f"{spot.latitude:.2f}" for spot in places),
-            "longitude": ",".join(f"{spot.longitude:.2f}" for spot in places),
-            "current": "cloud_cover",
-        }
         try:
-            async with self._session.get(
-                CLOUDS_URL, params=params, headers=HEADERS, timeout=TIMEOUT
-            ) as response:
-                response.raise_for_status()
-                answer: Any = await response.json()
-            answers = answer if isinstance(answer, list) else [answer]
-            return {
-                key: float(place["current"]["cloud_cover"])
-                for key, place in zip(self._spots, answers, strict=True)
-            }
+            about = await self._async_get(CLOUDS_ABOUT_URL, CLOUDS_ABOUT)
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise UpdateFailed(f"Open-Meteo did not answer: {err}") from err
-        except (KeyError, TypeError, ValueError) as err:
-            raise UpdateFailed(f"Unexpected answer from Open-Meteo: {err!r}") from err
+            raise UpdateFailed(f"EUMETSAT did not answer: {err}") from err
+        found = re.search(rb'<Dimension name="time" default="([^"]+)"', about)
+        time = dt_util.parse_datetime(found[1].decode()) if found else None
+        if time is None:
+            raise UpdateFailed("EUMETSAT did not say how old its image is")
+        if time < dt_util.utcnow() - CLOUDS_MAX_AGE:
+            raise UpdateFailed(f"The newest satellite image is from {time}")
+
+        known = {
+            key: clouds
+            for key, clouds in (self.data or {}).items()
+            if clouds.time == time
+        }
+
+        async def read(key: str, spot: Spot) -> None:
+            params = {
+                **CLOUDS_IMAGE,
+                "bbox": ",".join(f"{edge:.2f}" for edge in spot.sky()),
+                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            try:
+                async with self._limit:
+                    data = await self._async_get(CLOUDS_URL, params)
+                cover = await self.hass.async_add_executor_job(cloud_cover, data)
+            except (aiohttp.ClientError, TimeoutError, OSError) as err:
+                _LOGGER.debug("Could not get the clouds of %s: %s", key, err)
+                return
+            if cover is not None:
+                known[key] = Clouds(time, cover)
+
+        await asyncio.gather(
+            *(read(key, spot) for key, spot in self._spots.items() if key not in known)
+        )
+        return known

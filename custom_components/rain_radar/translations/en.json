@@ -96,6 +96,9 @@
     "image": {
       "radar": {
         "name": "Radar"
+      },
+      "forecast": {
+        "name": "Radar forecast"
       }
     },
     "sensor": {
@@ -117,7 +120,12 @@
         }
       },
       "clouds": {
-        "name": "Cloud cover"
+        "name": "Cloud cover",
+        "state_attributes": {
+          "image_time": {
+            "name": "Satellite image time"
+          }
+        }
       }
     }
   }

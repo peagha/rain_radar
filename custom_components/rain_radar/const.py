@@ -18,7 +18,9 @@ FRAMES = 4  # the newest one, and three older ones to see where the rain is goin
 # RainViewer allows 100 requests a minute. What doesn't fit waits for the next update.
 MAX_DOWNLOADS = 40
 
-CLOUDS_UPDATE_INTERVAL = timedelta(minutes=15)
-CLOUDS_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)"
+# The satellite takes an image every 15 minutes, which is ready 20 to 30 minutes later
+CLOUDS_UPDATE_INTERVAL = timedelta(minutes=10)
+CLOUDS_MAX_AGE = timedelta(minutes=90)
+CLOUDS_ATTRIBUTION = "Contains EUMETSAT Meteosat data"
 
 ATTRIBUTION = "Weather data by RainViewer (https://www.rainviewer.com)"

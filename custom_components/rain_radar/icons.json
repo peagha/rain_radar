@@ -17,6 +17,9 @@
     "image": {
       "radar": {
         "default": "mdi:radar"
+      },
+      "forecast": {
+        "default": "mdi:animation-play"
       }
     },
     "sensor": {

@@ -110,7 +110,7 @@ class RainRadarSensor(RainRadarEntity, SensorEntity):
 
 
 class CloudSensor(CoordinatorEntity[CloudCoordinator], SensorEntity):
-    """How much of the sky is covered, according to a weather model."""
+    """How much of the sky is covered, seen from the satellite."""
 
     _attr_attribution = CLOUDS_ATTRIBUTION
     _attr_has_entity_name = True
@@ -128,6 +128,20 @@ class CloudSensor(CoordinatorEntity[CloudCoordinator], SensorEntity):
 
     @property
     @override
-    def native_value(self) -> float | None:
+    def available(self) -> bool:
+        """Not available where the satellite can't see."""
+        return super().available and self._spot_id in self.coordinator.data
+
+    @property
+    @override
+    def native_value(self) -> int | None:
         """Return the cloud cover."""
-        return self.coordinator.data.get(self._spot_id)
+        clouds = self.coordinator.data.get(self._spot_id)
+        return clouds.cover if clouds else None
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return when the satellite took the image."""
+        clouds = self.coordinator.data.get(self._spot_id)
+        return {"image_time": clouds.time} if clouds else None

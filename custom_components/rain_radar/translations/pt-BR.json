@@ -96,6 +96,9 @@
     "image": {
       "radar": {
         "name": "Radar"
+      },
+      "forecast": {
+        "name": "Previsão do radar"
       }
     },
     "sensor": {
@@ -117,7 +120,12 @@
         }
       },
       "clouds": {
-        "name": "Nebulosidade"
+        "name": "Nebulosidade",
+        "state_attributes": {
+          "image_time": {
+            "name": "Horário da imagem do satélite"
+          }
+        }
       }
     }
   }
