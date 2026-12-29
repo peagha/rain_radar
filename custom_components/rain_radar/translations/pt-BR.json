@@ -128,5 +128,16 @@
         }
       }
     }
+  },
+  "services": {
+    "refresh": {
+      "name": "Atualizar",
+      "description": "Consulta o radar e o satélite agora mesmo e mostra o que voltou."
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "O Rain Radar não está em execução. Verifique em Configurações > Dispositivos e serviços."
+    }
   }
 }

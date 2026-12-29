@@ -58,7 +58,9 @@ The radar is checked every 5 minutes. Locations that are close together share th
 
 The satellite is checked every 10 minutes, with one small image per location when there is a new one.
 
-To refresh by hand, use the action `homeassistant.update_entity` on any of the sensors.
+## Refresh and debug
+
+The action **Rain Radar: Refresh** (`rain_radar.refresh`) checks the radar and the satellite right away. Run it in **Developer tools > Actions** to also see what came back: the age of the radar and the satellite image, the number of requests, any problems, and the values of each location. Your coordinates are not in it, but the names of your locations are.
 
 ## Credits
 

@@ -101,6 +101,7 @@ class Reading:
     arrival: datetime | None
     distance_km: float | None  # None when there is no rain in the picture
     direction: str | None
+    speed_kmh: int | None  # how fast the rain moves, None when it can't be told
     picture: bytes
     animation: bytes
 

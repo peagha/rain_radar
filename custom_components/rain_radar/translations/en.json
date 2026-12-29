@@ -128,5 +128,16 @@
         }
       }
     }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh",
+      "description": "Checks the radar and the satellite right now, and shows what came back."
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Rain Radar is not running. Check it in Settings > Devices & services."
+    }
   }
 }

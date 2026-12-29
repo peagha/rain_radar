@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 import io
+import json
 import re
 
 from PIL import Image
@@ -12,6 +13,7 @@ from custom_components.rain_radar.const import DOMAIN
 from custom_components.rain_radar.radar import UnknownColorError, rain_rate
 from homeassistant.components.image import async_get_image
 from homeassistant.config_entries import ConfigSubentry
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
@@ -431,3 +433,73 @@ async def test_only_one_entry_and_unload(hass, radar):
     )
     assert again["type"] == "abort"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def refresh(hass):
+    """Run the refresh action."""
+    return await hass.services.async_call(
+        DOMAIN, "refresh", blocking=True, return_response=True
+    )
+
+
+async def test_refresh_gets_new_data(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now - timedelta(minutes=10), []))
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "off"
+
+    radar.serve(
+        (now - timedelta(minutes=10), []),
+        (now, [(*HOME, HEAVY)]),
+        clouds=(now - timedelta(minutes=25), sky(30)),
+    )
+    answer = await refresh(hass)
+    assert hass.states.get(RAINING).state == "on"
+    assert answer["radar"]["ok"] is True
+    assert len(answer["radar"]["frames"]) == 2
+    assert answer["radar"]["frames"][0].endswith("(0 min ago)")
+    assert answer["radar"]["problems"] == []
+    assert answer["satellite"] == {"ok": True, "error": None, "problems": []}
+    (home,) = answer["locations"]
+    assert home["name"] == "Home"
+    assert home["radar"]["raining"] is True
+    assert home["radar"]["intensity_mm_h"] == 23.7
+    assert home["clouds"]["cover_percent"] == 100
+    json.dumps(answer)
+    assert str(HOME[0])[:6] not in str(answer)
+
+
+async def test_refresh_shows_problems(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now, None))
+    await setup(hass)
+    answer = await refresh(hass)
+    assert "tilecache.rainviewer.com: 503" in answer["radar"]["problems"]
+    assert answer["satellite"]["ok"] is False
+    assert "EUMETSAT" in answer["satellite"]["error"]
+    assert answer["locations"] == [{"name": "Home", "radar": None, "clouds": None}]
+
+
+async def test_refresh_shows_a_satellite_that_cannot_see(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now, []), clouds=(now, sky(0, (0, 0, 0))))
+    await setup(hass)
+    answer = await refresh(hass)
+    assert answer["satellite"]["problems"]
+    assert answer["locations"][0]["clouds"] is None
+
+
+async def test_refresh_shows_the_speed(hass, radar):
+    radar.serve(*moving(dt_util.utcnow(), 48, 42, 36, 30))
+    await setup(hass)
+    (home,) = (await refresh(hass))["locations"]
+    assert home["radar"]["approaching"] is True
+    assert home["radar"]["rain_speed_km_h"] == pytest.approx(36, abs=4)
+
+
+async def test_refresh_when_not_running(hass, radar):
+    radar.serve((dt_util.utcnow(), []))
+    entry = await setup(hass)
+    await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(ServiceValidationError):
+        await refresh(hass)

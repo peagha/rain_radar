@@ -5,11 +5,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
+import math
 import re
 from typing import override
 
 import aiohttp
 from PIL import Image
+from yarl import URL
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_RADIUS
@@ -75,6 +77,11 @@ def clock(time: datetime) -> str:
     return f"{dt_util.as_local(time):%H:%M}"
 
 
+def describe(url: str, err: Exception) -> str:
+    """Tell what went wrong, without the address: that shows where a location is."""
+    return f"{URL(url).host}: {getattr(err, 'status', None) or type(err).__name__}"
+
+
 @dataclass
 class Frame:
     """One moment of the radar, with the tiles downloaded so far."""
@@ -115,16 +122,21 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self.clouds = CloudCoordinator(hass, entry, self.spots)
         self._frames: dict[str, Frame] = {}
         self._map: dict[Tile, Image.Image] = {}
+        # About the last update, for the refresh action
+        self.requests = 0
+        self.problems: list[str] = []
 
     @override
     async def _async_update_data(self) -> dict[str, Reading]:
         """Read every location from the newest radar frames."""
+        self.requests, self.problems = 1, []
         try:
             await self._async_update_frames()
         except UpdateFailed as err:
             if not self._frames:
                 raise
             # The frames from before are still good until they are too old
+            self.problems.append(str(err))
             _LOGGER.debug("Using the radar frames from before: %s", err)
 
         frames = self._newest_first()
@@ -135,6 +147,11 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         )
         await self._async_download([(MAP_URL, MAP_ZOOM, self._map, PICTURE)])
         return await self.hass.async_add_executor_job(self._read_all, dt_util.utcnow())
+
+    @property
+    def frame_times(self) -> list[datetime]:
+        """Return when the radar frames were made, newest first."""
+        return [frame.time for frame in self._newest_first()]
 
     def _newest_first(self) -> list[Frame]:
         return sorted(self._frames.values(), key=lambda frame: frame.time, reverse=True)
@@ -191,13 +208,13 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 tiles[tile] = await self.hass.async_add_executor_job(decode, data)
             except (aiohttp.ClientError, TimeoutError, OSError) as err:
                 _LOGGER.debug("Could not get %s: %s", url, err)
+                self.problems.append(describe(url, err))
 
-        await asyncio.gather(
-            *(
-                fetch(url, *where)
-                for url, where in list(missing.items())[:MAX_DOWNLOADS]
-            )
-        )
+        now = list(missing.items())[:MAX_DOWNLOADS]
+        self.requests += len(now)
+        if waiting := len(missing) - len(now):
+            self.problems.append(f"{waiting} images wait for the next update")
+        await asyncio.gather(*(fetch(url, *where) for url, where in now))
 
     def _read_all(self, now: datetime) -> dict[str, Reading]:
         """Read and draw each location, from the frames that are complete there."""
@@ -238,6 +255,11 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 arrival=None if raining else arrival,
                 distance_km=0 if raining else distance,
                 direction=None if raining else direction,
+                speed_kmh=(
+                    None
+                    if speed is None
+                    else round(math.hypot(*speed) * spot.km_per_pixel * 60)
+                ),
                 picture=draw(
                     spot, radar, base, f"{dt_util.as_local(time):%d/%m %H:%M}"
                 ),
@@ -278,6 +300,7 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):
         self._session = async_get_clientsession(hass)
         self._spots = spots
         self._limit = asyncio.Semaphore(3)
+        self.problems: list[str] = []
 
     async def _async_get(self, url: str, params: dict[str, str]) -> bytes:
         async with self._session.get(
@@ -289,6 +312,7 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):
     @override
     async def _async_update_data(self) -> dict[str, Clouds]:
         """Read the newest satellite image, unless it was read before."""
+        self.problems = []
         if not self._spots:
             return {}
         try:
@@ -320,8 +344,11 @@ class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):
                 cover = await self.hass.async_add_executor_job(cloud_cover, data)
             except (aiohttp.ClientError, TimeoutError, OSError) as err:
                 _LOGGER.debug("Could not get the clouds of %s: %s", key, err)
+                self.problems.append(describe(CLOUDS_URL, err))
                 return
-            if cover is not None:
+            if cover is None:
+                self.problems.append("The satellite can't see one of the locations")
+            else:
                 known[key] = Clouds(time, cover)
 
         await asyncio.gather(
