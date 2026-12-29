@@ -512,6 +512,21 @@ async def test_refresh_gets_new_data(hass, radar):
     assert str(HOME[0])[:6] not in str(answer)
 
 
+async def test_refresh_button(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now, None))
+    await setup(hass, zones=["zone.home", "zone.park"])
+    assert hass.states.get(RAINING).state == "unavailable"
+    assert len(hass.states.async_entity_ids("button")) == 1
+
+    radar.serve((now, [(*HOME, HEAVY)]), clouds=(now, sky(30)))
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.rain_radar_refresh"}, blocking=True
+    )
+    assert hass.states.get(RAINING).state == "on"
+    assert hass.states.get("sensor.home_cloud_cover").state == "100"
+
+
 async def test_refresh_shows_problems(hass, radar):
     now = dt_util.utcnow()
     radar.serve((now, None))

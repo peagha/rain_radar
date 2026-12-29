@@ -166,6 +166,11 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self._seen = seen
         return readings
 
+    async def async_refresh_all(self) -> None:
+        """Check the radar and the satellite now."""
+        await self.async_refresh()
+        await self.clouds.async_refresh()
+
     @property
     def frame_times(self) -> list[datetime]:
         """Return when the radar frames were made, newest first."""

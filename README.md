@@ -60,7 +60,9 @@ The satellite is checked every 10 minutes, with one small image per location whe
 
 ## Refresh and debug
 
-The action **Rain Radar: Refresh** (`rain_radar.refresh`) checks the radar and the satellite right away. Run it in **Developer tools > Actions** to also see what came back: the age of the radar and the satellite image, the number of requests, any problems, and the values of each location. Your coordinates are not in it, but the names of your locations are.
+The **Refresh** button, on the device called Rain Radar, checks the radar and the satellite right away, for all locations.
+
+The action **Rain Radar: Refresh** (`rain_radar.refresh`) does the same. Run it in **Developer tools > Actions** to also see what came back: the age of the radar and the satellite image, the number of requests, any problems, and the values of each location. Your coordinates are not in it, but the names of your locations are.
 
 ## Credits
 

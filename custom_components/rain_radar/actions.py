@@ -40,8 +40,7 @@ async def _async_refresh(call: ServiceCall) -> ServiceResponse:
             translation_domain=DOMAIN, translation_key="not_loaded"
         )
     coordinator: RainRadarCoordinator = entries[0].runtime_data
-    await coordinator.async_refresh()
-    await coordinator.clouds.async_refresh()
+    await coordinator.async_refresh_all()
     if not call.return_response:
         return None
 

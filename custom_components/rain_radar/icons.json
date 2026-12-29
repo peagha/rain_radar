@@ -32,6 +32,11 @@
       "clouds": {
         "default": "mdi:cloud-percent-outline"
       }
+    },
+    "button": {
+      "refresh": {
+        "default": "mdi:refresh"
+      }
     }
   },
   "services": {
