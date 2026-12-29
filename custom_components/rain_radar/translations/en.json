@@ -52,6 +52,13 @@
           "on": "Raining",
           "off": "Dry"
         }
+      },
+      "approaching": {
+        "name": "Rain approaching",
+        "state": {
+          "on": "Approaching",
+          "off": "No"
+        }
       }
     },
     "image": {
@@ -65,6 +72,20 @@
       },
       "radar_time": {
         "name": "Radar time"
+      },
+      "arrival": {
+        "name": "Rain expected at"
+      },
+      "nearest_rain": {
+        "name": "Nearest rain",
+        "state_attributes": {
+          "direction": {
+            "name": "Direction"
+          }
+        }
+      },
+      "clouds": {
+        "name": "Cloud cover"
       }
     }
   }

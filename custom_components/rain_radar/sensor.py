@@ -1,9 +1,9 @@
-"""How strong the rain is, and how old the radar frame is."""
+"""Numbers about the rain and the clouds."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import override
+from typing import Any, override
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -11,12 +11,19 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory, UnitOfVolumetricFlux
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfLength,
+    UnitOfVolumetricFlux,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .coordinator import RainRadarConfigEntry
-from .entity import RainRadarEntity
+from .const import CLOUDS_ATTRIBUTION
+from .coordinator import CloudCoordinator, RainRadarConfigEntry
+from .entity import RainRadarEntity, device_info
 from .radar import Reading
 
 
@@ -24,7 +31,8 @@ from .radar import Reading
 class RainRadarSensorDescription(SensorEntityDescription):
     """Describes a sensor and where its value comes from."""
 
-    value: Callable[[Reading], float | datetime]
+    value: Callable[[Reading], float | datetime | None]
+    attributes: Callable[[Reading], dict[str, Any]] | None = None
 
 
 SENSORS = (
@@ -35,6 +43,20 @@ SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         value=lambda reading: reading.intensity,
+    ),
+    RainRadarSensorDescription(
+        key="arrival",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value=lambda reading: reading.arrival,
+    ),
+    RainRadarSensorDescription(
+        key="nearest_rain",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value=lambda reading: reading.distance_km,
+        attributes=lambda reading: {"direction": reading.direction},
     ),
     RainRadarSensorDescription(
         key="radar_time",
@@ -56,7 +78,8 @@ async def async_setup_entry(
             [
                 RainRadarSensor(entry.runtime_data, subentry, description)
                 for description in SENSORS
-            ],
+            ]
+            + [CloudSensor(entry.runtime_data.clouds, subentry)],
             config_subentry_id=subentry.subentry_id,
         )
 
@@ -76,3 +99,35 @@ class RainRadarSensor(RainRadarEntity, SensorEntity):
     def native_value(self) -> float | datetime | None:
         """Return the value."""
         return self.entity_description.value(self.reading) if self.reading else None
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the attributes."""
+        if self.reading and self.entity_description.attributes:
+            return self.entity_description.attributes(self.reading)
+        return None
+
+
+class CloudSensor(CoordinatorEntity[CloudCoordinator], SensorEntity):
+    """How much of the sky is covered, according to a weather model."""
+
+    _attr_attribution = CLOUDS_ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _attr_translation_key = "clouds"
+
+    def __init__(self, coordinator, subentry) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self._spot_id = subentry.subentry_id
+        self._attr_unique_id = f"{subentry.subentry_id}_clouds"
+        self._attr_device_info = device_info(subentry)
+
+    @property
+    @override
+    def native_value(self) -> float | None:
+        """Return the cloud cover."""
+        return self.coordinator.data.get(self._spot_id)

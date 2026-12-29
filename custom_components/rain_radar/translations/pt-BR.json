@@ -52,6 +52,13 @@
           "on": "Chovendo",
           "off": "Seco"
         }
+      },
+      "approaching": {
+        "name": "Chuva se aproximando",
+        "state": {
+          "on": "Se aproximando",
+          "off": "Não"
+        }
       }
     },
     "image": {
@@ -65,6 +72,20 @@
       },
       "radar_time": {
         "name": "Horário do radar"
+      },
+      "arrival": {
+        "name": "Chuva prevista para"
+      },
+      "nearest_rain": {
+        "name": "Chuva mais próxima",
+        "state_attributes": {
+          "direction": {
+            "name": "Direção"
+          }
+        }
+      },
+      "clouds": {
+        "name": "Nebulosidade"
       }
     }
   }

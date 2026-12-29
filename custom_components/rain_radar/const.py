@@ -14,4 +14,11 @@ UPDATE_INTERVAL = timedelta(minutes=5)
 # Frames come every 10 minutes and arrive late. Older than this is not "now".
 MAX_AGE = timedelta(minutes=40)
 
+FRAMES = 4  # the newest one, and three older ones to see where the rain is going
+# RainViewer allows 100 requests a minute. What doesn't fit waits for the next update.
+MAX_DOWNLOADS = 40
+
+CLOUDS_UPDATE_INTERVAL = timedelta(minutes=15)
+CLOUDS_ATTRIBUTION = "Weather data by Open-Meteo.com (CC BY 4.0)"
+
 ATTRIBUTION = "Weather data by RainViewer (https://www.rainviewer.com)"

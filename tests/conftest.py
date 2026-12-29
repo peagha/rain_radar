@@ -1,6 +1,7 @@
 """Fake radar for the tests."""
 
 import io
+import re
 
 from PIL import Image
 import pytest
@@ -19,43 +20,63 @@ def _custom_integrations(enable_custom_integrations):
     """Let Home Assistant load the integration."""
 
 
+CLOUDS_URL = "https://api.open-meteo.com/v1/forecast"
+
+
 class FakeRadar:
     """Serves radar frames with rain painted at chosen coordinates."""
 
     def __init__(self, mock) -> None:
         self.mock = mock
 
-    def serve(self, time, rain=(), *, frame="aaa", status=200) -> None:
-        """Replace everything served with one frame."""
+    def serve(self, *frames, clouds=None) -> None:
+        """Replace everything served. A frame is (time, rain) or (time, None)."""
         self.mock.clear_requests()
-        path = f"/v2/radar/{frame}"
+        past = [
+            {"time": int(time.timestamp()), "path": f"/v2/radar/{time.timestamp():.0f}"}
+            for time, _ in frames
+        ]
+        self.mock.get(INDEX_URL, json={"host": HOST, "radar": {"past": past}})
+        for entry, (_, rain) in zip(past, frames, strict=True):
+            self._serve_frame(entry["path"], rain)
         self.mock.get(
-            INDEX_URL,
-            json={
-                "host": HOST,
-                "radar": {"past": [{"time": int(time.timestamp()), "path": path}]},
-            },
+            re.compile(r"https://tile\.openstreetmap\.org/9/\d+/\d+\.png"),
+            content=png(Image.new("RGB", (TILE, TILE), (200, 220, 200))),
         )
-        x, y = (int(v) // TILE for v in Spot(*HOME, 2, 0.5).pixel(RADAR_ZOOM))
-        for tx in range(x - 1, x + 2):
-            for ty in range(y - 1, y + 2):
-                tile = Image.new("RGBA", (TILE, TILE))
-                for lat, lon, color in rain:
-                    px, py = Spot(lat, lon, 2, 0.5).pixel(RADAR_ZOOM)
-                    if (int(px) // TILE, int(py) // TILE) == (tx, ty):
-                        tile.putpixel((int(px) % TILE, int(py) % TILE), color)
-                self.mock.get(
-                    f"{HOST}{path}/256/7/{tx}/{ty}/2/0_0.png",
-                    content=png(tile),
-                    status=status,
-                )
-        x, y = (int(v) // TILE for v in Spot(*HOME, 2, 0.5).pixel(9))
-        for tx in range(x - 3, x + 4):
-            for ty in range(y - 3, y + 4):
-                self.mock.get(
-                    f"https://tile.openstreetmap.org/9/{tx}/{ty}.png",
-                    content=png(Image.new("RGB", (TILE, TILE), (200, 220, 200))),
-                )
+        if clouds is None:
+            self.mock.get(CLOUDS_URL, status=500)
+        else:
+            self.mock.get(CLOUDS_URL, json=clouds)
+
+    def _serve_frame(self, path, rain) -> None:
+        url = f"{HOST}{path}/256/7/{{}}/{{}}/2/0_0.png"
+        if rain is None:
+            self.mock.get(re.compile(url.format(r"\d+", r"\d+")), status=503)
+            return
+        painted = {}
+        for lat, lon, color in rain:
+            x, y = (int(v) for v in Spot(lat, lon, 2, 0.5).pixel(RADAR_ZOOM))
+            tile = painted.setdefault(
+                (x // TILE, y // TILE), Image.new("RGBA", (TILE, TILE))
+            )
+            tile.putpixel((x % TILE, y % TILE), color)
+        for tile, image in painted.items():
+            self.mock.get(url.format(*tile), content=png(image))
+        self.mock.get(
+            re.compile(url.format(r"\d+", r"\d+")),
+            content=png(Image.new("RGBA", (TILE, TILE))),
+        )
+
+
+def blob(east_km, north_km, size_km=8):
+    """Paint a patch of heavy rain at a distance from home."""
+    steps = range(-size_km, size_km + 1)
+    return [
+        (HOME[0] + (north_km + dy) / 111.2, HOME[1] + (east_km + dx) / 101.9, HEAVY)
+        for dx in steps
+        for dy in steps
+        if dx * dx + 2 * dy * dy <= size_km**2
+    ]
 
 
 def png(image: Image.Image) -> bytes:

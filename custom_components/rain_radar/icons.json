@@ -3,9 +3,32 @@
     "binary_sensor": {
       "raining": {
         "default": "mdi:weather-cloudy",
-        "state": { "on": "mdi:weather-pouring" }
+        "state": {
+          "on": "mdi:weather-pouring"
+        }
+      },
+      "approaching": {
+        "default": "mdi:weather-partly-cloudy",
+        "state": {
+          "on": "mdi:weather-partly-rainy"
+        }
       }
     },
-    "image": { "radar": { "default": "mdi:radar" } }
+    "image": {
+      "radar": {
+        "default": "mdi:radar"
+      }
+    },
+    "sensor": {
+      "arrival": {
+        "default": "mdi:clock-alert-outline"
+      },
+      "nearest_rain": {
+        "default": "mdi:map-marker-distance"
+      },
+      "clouds": {
+        "default": "mdi:cloud-percent-outline"
+      }
+    }
   }
 }

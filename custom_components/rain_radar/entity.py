@@ -11,6 +11,15 @@ from .coordinator import RainRadarCoordinator
 from .radar import Reading
 
 
+def device_info(subentry: ConfigSubentry) -> DeviceInfo:
+    """Each location is one device."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, subentry.subentry_id)},
+        name=subentry.title,
+        entry_type=DeviceEntryType.SERVICE,
+    )
+
+
 class RainRadarEntity(CoordinatorEntity[RainRadarCoordinator]):
     """An entity of one location."""
 
@@ -25,12 +34,7 @@ class RainRadarEntity(CoordinatorEntity[RainRadarCoordinator]):
         self._spot_id = subentry.subentry_id
         self._attr_translation_key = key
         self._attr_unique_id = f"{subentry.subentry_id}_{key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, subentry.subentry_id)},
-            name=subentry.title,
-            manufacturer="RainViewer",
-            entry_type=DeviceEntryType.SERVICE,
-        )
+        self._attr_device_info = device_info(subentry)
 
     @property
     def reading(self) -> Reading | None:

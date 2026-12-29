@@ -1,4 +1,4 @@
-"""Raining or not."""
+"""Raining or not, and whether rain is coming."""
 
 from typing import override
 
@@ -15,10 +15,13 @@ async def async_setup_entry(
     entry: RainRadarConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add one sensor per location."""
+    """Add the sensors of each location."""
     for subentry in entry.subentries.values():
         async_add_entities(
-            [RainingSensor(entry.runtime_data, subentry, "raining")],
+            [
+                RainingSensor(entry.runtime_data, subentry, "raining"),
+                ApproachingSensor(entry.runtime_data, subentry, "approaching"),
+            ],
             config_subentry_id=subentry.subentry_id,
         )
 
@@ -31,3 +34,16 @@ class RainingSensor(RainRadarEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return if it is raining."""
         return self.reading.raining if self.reading else None
+
+
+class ApproachingSensor(RainRadarEntity, BinarySensorEntity):
+    """On when it is dry, but rain should arrive within an hour.
+
+    Unknown when there is rain nearby and the radar doesn't show where it is going.
+    """
+
+    @property
+    @override
+    def is_on(self) -> bool | None:
+        """Return if rain is approaching."""
+        return self.reading.approaching if self.reading else None
