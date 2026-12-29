@@ -3,13 +3,14 @@
 import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import math
 import re
 from typing import override
 
 import aiohttp
+import numpy as np
 from PIL import Image
 from yarl import URL
 
@@ -32,6 +33,7 @@ from .const import (
     CLOUDS_MAX_AGE,
     CLOUDS_UPDATE_INTERVAL,
     CONF_MIN_INTENSITY,
+    CONF_RAINBOW_KEY,
     DOMAIN,
     FRAMES,
     MAX_AGE,
@@ -39,14 +41,18 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .radar import (
+    ESTIMATE,
     FORECAST_MINUTES,
     FORECAST_STEP,
     MAP_ZOOM,
     PICTURE,
     RADAR_ZOOM,
+    RAINBOW,
+    TILE,
     VIEW,
     WIDE_VIEW,
     Reading,
+    Scene,
     Spot,
     Tile,
     UnknownColorError,
@@ -55,11 +61,15 @@ from .radar import (
     decode,
     describe_movement,
     draw,
+    first_rain,
     intensity_at,
     look_around,
     movement,
     rain_map,
+    sees_the_same,
+    wet_pixels,
 )
+from .rainbow import Outlook, Rainbow
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,6 +91,12 @@ def clock(time: datetime) -> str:
 def describe(url: str, err: Exception) -> str:
     """Tell what went wrong, without the address: that shows where a location is."""
     return f"{URL(url).host}: {getattr(err, 'status', None) or type(err).__name__}"
+
+
+def forecast_label(when: datetime, newest: datetime, how: str) -> str:
+    """Return the text over a forecast picture."""
+    minutes = round((when - newest).total_seconds() / 60)
+    return f"{clock(when)} forecast, +{minutes} min ({how})"
 
 
 @dataclass
@@ -123,7 +139,12 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self.clouds = CloudCoordinator(hass, entry, self.spots)
         self._frames: dict[str, Frame] = {}
         self._map: dict[Tile, Image.Image] = {}
+        self._coverage: dict[Tile, Image.Image] = {}
+        self._coverage_url: str | None = None
+        self._coverage_day: date | None = None
         self._seen: tuple[object, ...] | None = None
+        key = entry.options.get(CONF_RAINBOW_KEY)
+        self.rainbow = Rainbow(hass, key) if key else None
         # About the last update, for the refresh action
         self.requests = 0
         self.problems: list[str] = []
@@ -148,10 +169,17 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             + [(frames[0].url, RADAR_ZOOM, frames[0].tiles, WIDE_VIEW)]
         )
         await self._async_download([(MAP_URL, MAP_ZOOM, self._map, PICTURE)])
+        if self._coverage_day != (today := dt_util.now().date()):
+            self._coverage, self._coverage_day = {}, today
+        if self._coverage_url:
+            await self._async_download(
+                [(self._coverage_url, RADAR_ZOOM, self._coverage, 1)]
+            )
         now = dt_util.utcnow()
         # Drawing takes a while, so only when there is something new
         seen = (
             len(self._map),
+            len(self._coverage),
             *((frame.time, len(frame.tiles)) for frame in self._newest_first()),
         )
         if seen == self._seen and self.data is not None:
@@ -162,7 +190,14 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 for key, reading in self.data.items()
                 if reading.time >= now - MAX_AGE
             }
-        readings = await self.hass.async_add_executor_job(self._read_all, now)
+        outlook = None
+        if self.rainbow and (
+            rainy := await self.hass.async_add_executor_job(self._with_rain_nearby)
+        ):
+            outlook = await self.rainbow.async_update(rainy)
+            if self.rainbow.problem:
+                self.problems.append(self.rainbow.problem)
+        readings = await self.hass.async_add_executor_job(self._read_all, now, outlook)
         self._seen = seen
         return readings
 
@@ -187,6 +222,9 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             ) as response:
                 response.raise_for_status()
                 index = await response.json(content_type=None)
+            self._coverage_url = (
+                f"{index['host']}/v2/coverage/0/256/{{z}}/{{x}}/{{y}}/0/0_0.png"
+            )
             newest = sorted(index["radar"]["past"], key=lambda frame: frame["time"])
             frames = {
                 frame["path"]: Frame(
@@ -239,69 +277,126 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             self.problems.append(f"{waiting} images wait for the next update")
         await asyncio.gather(*(fetch(url, *where) for url, where in now))
 
-    def _read_all(self, now: datetime) -> dict[str, Reading]:
-        """Read and draw each location, from the frames that are complete there."""
+    def is_covered(self, key: str) -> bool:
+        """Tell if radars reach a location. Without them it would always look dry."""
+        spot = self.spots[key]
+        x, y = (int(value) for value in spot.pixel(RADAR_ZOOM))
+        tile = self._coverage.get((x // TILE, y // TILE))
+        # The picture shades what is not covered
+        return tile is None or tile.getpixel((x % TILE, y % TILE))[3] == 0
+
+    def _radar_at(self, spot: Spot) -> list[tuple[Frame, Image.Image]]:
+        """Return the frames that are complete around a location, oldest first."""
+        frames = []
+        for frame in reversed(self._newest_first()):
+            try:
+                frames.append((frame, crop(spot, RADAR_ZOOM, frame.tiles, VIEW)))
+            except KeyError:
+                continue
+        return frames
+
+    def _with_rain_nearby(self) -> list[Spot]:
+        """Return the locations where a forecast is worth its requests."""
+        return [
+            spot
+            for spot in self.spots.values()
+            if (frames := self._radar_at(spot))
+            and wet_pixels(rain_map(frames[-1][1]), spot.min_intensity).any()
+        ]
+
+    def _read_all(self, now: datetime, outlook: Outlook | None) -> dict[str, Reading]:
+        """Read and draw each location."""
         readings = {}
         for key, spot in self.spots.items():
-            frames = []
-            for frame in reversed(self._newest_first()):
-                try:
-                    frames.append(
-                        (frame.time, crop(spot, RADAR_ZOOM, frame.tiles, VIEW))
-                    )
-                except KeyError:
-                    continue
-                wide = crop(spot, RADAR_ZOOM, frame.tiles, WIDE_VIEW, allow_gaps=True)
-            if not frames or frames[-1][0] < now - MAX_AGE:
+            frames = self._radar_at(spot)
+            if not frames or frames[-1][0].time < now - MAX_AGE:
                 continue
-            time, radar = frames[-1]
+            if not self.is_covered(key):
+                continue
             try:
-                intensity = intensity_at(spot, radar)
+                readings[key] = self._read(spot, frames, now, outlook)
             except UnknownColorError as err:
                 _LOGGER.warning("%s; the colour table may be out of date", err)
-                continue
-            raining = intensity >= spot.min_intensity
-            maps = [(when, rain_map(image)) for when, image in frames]
-            speed = movement(maps, spot.km_per_pixel)
-            forecast = f"forecast, {describe_movement(speed, spot.km_per_pixel)}"
-            approaching, arrival, distance, direction = look_around(
-                spot, *maps[-1], speed, now
-            )
-            try:
-                base = crop(spot, MAP_ZOOM, self._map, PICTURE)
-            except KeyError:
-                base = None
-            readings[key] = Reading(
-                time=time,
-                intensity=round(intensity, 1),
-                raining=raining,
-                approaching=False if raining else approaching,
-                arrival=None if raining else arrival,
-                distance_km=0 if raining else distance,
-                direction=None if raining else direction,
-                speed_kmh=(
-                    None
-                    if speed is None
-                    else round(math.hypot(*speed) * spot.km_per_pixel * 60)
-                ),
-                picture=draw(
-                    spot, radar, base, f"{dt_util.as_local(time):%d/%m %H:%M}"
-                ),
-                animation=animate(
-                    spot,
-                    [(f"{clock(when)} radar", image) for when, image in frames],
-                    wide,
-                    speed,
-                    base,
-                    [
-                        (ahead, f"{clock(time + timedelta(minutes=ahead))} {forecast}")
-                        for ahead in range(
-                            FORECAST_STEP, FORECAST_MINUTES + 1, FORECAST_STEP
-                        )
-                    ],
-                ),
-            )
         return readings
+
+    def _read(
+        self,
+        spot: Spot,
+        frames: list[tuple[Frame, Image.Image]],
+        now: datetime,
+        outlook: Outlook | None,
+    ) -> Reading:
+        """Read and draw one location."""
+        newest, radar = frames[-1]
+        time = newest.time
+        intensity = intensity_at(spot, radar)
+        raining = intensity >= spot.min_intensity
+        maps = [(frame.time, rain_map(image)) for frame, image in frames]
+        speed = movement(maps, spot.km_per_pixel)
+        approaching, arrival, distance, direction = look_around(
+            spot, *maps[-1], speed, now
+        )
+        try:
+            base = crop(spot, MAP_ZOOM, self._map, PICTURE)
+        except KeyError:
+            base = None
+
+        scenes = [
+            Scene(f"{clock(frame.time)} radar", image, 300) for frame, image in frames
+        ]
+        credit = "RainViewer"
+        ahead = self._rainbow_at(spot, maps[-1][1], outlook) if outlook else None
+        if ahead:
+            steps = [(when, rain_map(image)) for when, image in ahead]
+            arrival = first_rain(spot, [maps[-1], *steps], now)
+            approaching = arrival is not None
+            credit += " · forecast © Rainbow Weather"
+            scenes += [
+                Scene(forecast_label(when, time, RAINBOW), image, 600, forecast=True)
+                for when, image in ahead
+            ]
+        elif speed is not None:
+            wide = crop(spot, RADAR_ZOOM, newest.tiles, WIDE_VIEW, allow_gaps=True)
+            how = f"{ESTIMATE}, {describe_movement(speed, spot.km_per_pixel)}"
+            for minutes in range(FORECAST_STEP, FORECAST_MINUTES + 1, FORECAST_STEP):
+                when = time + timedelta(minutes=minutes)
+                moved = (speed[0] * minutes, speed[1] * minutes)
+                label = forecast_label(when, time, how)
+                scenes.append(Scene(label, wide, 150, moved, forecast=True))
+
+        return Reading(
+            time=time,
+            intensity=round(intensity, 1),
+            raining=raining,
+            approaching=False if raining else approaching,
+            arrival=None if raining else arrival,
+            distance_km=0 if raining else distance,
+            direction=None if raining else direction,
+            speed_kmh=(
+                None
+                if speed is None
+                else round(math.hypot(*speed) * spot.km_per_pixel * 60)
+            ),
+            forecast_from=RAINBOW if ahead else ESTIMATE,
+            picture=draw(spot, radar, base, f"{dt_util.as_local(time):%d/%m %H:%M}"),
+            animation=animate(spot, scenes, base, credit),
+        )
+
+    def _rainbow_at(
+        self, spot: Spot, radar: np.ndarray, outlook: Outlook
+    ) -> list[tuple[datetime, Image.Image]] | None:
+        """Return the steps of the forecast, or None when it can't be used here."""
+        try:
+            now, *ahead = (
+                (outlook.time(step), crop(spot, RADAR_ZOOM, tiles, VIEW))
+                for step, tiles in outlook.steps.items()
+            )
+        except KeyError:
+            return None
+        if not sees_the_same(spot, radar, rain_map(now[1])):
+            self.problems.append("Rainbow misses rain that the radar shows")
+            return None
+        return ahead
 
 
 class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):

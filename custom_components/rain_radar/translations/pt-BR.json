@@ -90,6 +90,11 @@
         "state": {
           "on": "Se aproximando",
           "off": "Não"
+        },
+        "state_attributes": {
+          "source": {
+            "name": "Fonte"
+          }
         }
       }
     },
@@ -143,6 +148,24 @@
   "exceptions": {
     "not_loaded": {
       "message": "O Rain Radar não está em execução. Verifique em Configurações > Dispositivos e serviços."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Previsão",
+        "description": "Com uma chave da Rainbow Weather, \"Chuva se aproximando\" e a animação usam a previsão de radar dela. Sem chave, usam uma estimativa mais simples. O plano gratuito basta: o Rain Radar faz no máximo 250 consultas por dia.",
+        "data": {
+          "rainbow_api_key": "Chave de API da Rainbow Weather"
+        },
+        "data_description": {
+          "rainbow_api_key": "Crie em developer.rainbow.ai. Deixe vazio para não usar mais."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "A Rainbow Weather não aceita esta chave.",
+      "cannot_connect": "Não foi possível acessar a Rainbow Weather. Tente mais tarde."
     }
   }
 }

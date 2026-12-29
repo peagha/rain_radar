@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.rain_radar.clouds import CLOUDS_ABOUT_URL, CLOUDS_URL
 from custom_components.rain_radar.radar import RADAR_ZOOM, TILE, Spot
+from custom_components.rain_radar.rainbow import SNAPSHOT_URL
 
 HOME = (-23.5614, -46.6560)
 LIGHT = (0x00, 0xA3, 0xE0, 0xFF)  # 20 dBZ, 0.6 mm/h
@@ -27,7 +28,7 @@ class FakeRadar:
     def __init__(self, mock) -> None:
         self.mock = mock
 
-    def serve(self, *frames, clouds=None) -> None:
+    def serve(self, *frames, clouds=None, covered=True, rainbow=None) -> None:
         """Replace everything served. A frame is (time, rain) or (time, None)."""
         self.mock.clear_requests()
         past = [
@@ -37,6 +38,13 @@ class FakeRadar:
         self.mock.get(INDEX_URL, json={"host": HOST, "radar": {"past": past}})
         for entry, (_, rain) in zip(past, frames, strict=True):
             self._serve_frame(entry["path"], rain)
+        shade = (0, 0, 0, 0 if covered else 120)
+        self.mock.get(
+            re.compile(rf"{HOST}/v2/coverage/.*"),
+            content=png(Image.new("RGBA", (TILE, TILE), shade)),
+        )
+        if rainbow is not None:
+            self.serve_rainbow(*rainbow)
         self.mock.get(
             re.compile(r"https://tile\.openstreetmap\.org/11/\d+/\d+\.png"),
             content=png(Image.new("RGB", (TILE, TILE), (200, 220, 200))),
@@ -51,6 +59,29 @@ class FakeRadar:
             'units="ISO8601" nearestValue="1">',
         )
         self.mock.get(CLOUDS_URL, content=png(image))
+
+    def serve_rainbow(self, time, *steps) -> None:
+        """Serve a forecast: the rain now, and in 20, 40 and 60 minutes."""
+        snapshot = int(time.timestamp())
+        self.mock.get(SNAPSHOT_URL, json={"snapshot": snapshot})
+        for number, rain in enumerate(steps):
+            pixels = {}
+            for lat, lon, _ in rain:
+                x, y = (int(v) for v in Spot(lat, lon, 2, 0.5).pixel(RADAR_ZOOM))
+                tile = pixels.setdefault(
+                    (x // TILE, y // TILE),
+                    Image.new("RGBA", (TILE, TILE), (0, 0, 0, 255)),
+                )
+                tile.putpixel((x % TILE, y % TILE), (45 + 32, 0, 0, 255))
+            url = (
+                f"https://api.rainbow.ai/tiles/v1/precip-global/{snapshot}"
+                f"/{number * 1200}/7/{{}}/{{}}?color=dbz_u8"
+            )
+            for tile, image in pixels.items():
+                self.mock.get(url.format(*tile), content=png(image))
+            empty = png(Image.new("RGBA", (TILE, TILE), (0, 0, 0, 255)))
+            pattern = re.escape(url).replace(r"\{\}", r"\d+")
+            self.mock.get(re.compile(pattern), content=empty)
 
     def _serve_frame(self, path, rain) -> None:
         url = f"{HOST}{path}/256/7/{{}}/{{}}/2/0_0.png"

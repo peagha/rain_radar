@@ -15,7 +15,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, RAINBOW_DAILY_REQUESTS
 from .coordinator import RainRadarCoordinator
 
 ACTION_REFRESH = "refresh"
@@ -52,6 +52,7 @@ async def _async_refresh(call: ServiceCall) -> ServiceResponse:
             "requests": coordinator.requests,
             "problems": coordinator.problems,
         },
+        "forecast": _forecast(coordinator),
         "satellite": {
             **_result(coordinator.clouds),
             "problems": coordinator.clouds.problems,
@@ -61,6 +62,18 @@ async def _async_refresh(call: ServiceCall) -> ServiceResponse:
             {"name": title, **_location(coordinator, key)}
             for key, title in titles.items()
         ],
+    }
+
+
+def _forecast(coordinator: RainRadarCoordinator) -> dict[str, Any]:
+    if (rainbow := coordinator.rainbow) is None:
+        return {"rainbow": "no key"}
+    outlook = rainbow.outlook
+    return {
+        "rainbow": rainbow.problem or "ok",
+        "newest": _when(outlook.time(0)) if outlook else None,
+        "requests_today": rainbow.requests_today,
+        "daily_limit": RAINBOW_DAILY_REQUESTS,
     }
 
 
@@ -85,6 +98,7 @@ def _location(coordinator: RainRadarCoordinator, key: str) -> dict[str, Any]:
     reading = coordinator.data.get(key) if coordinator.data else None
     clouds = coordinator.clouds.data.get(key) if coordinator.clouds.data else None
     return {
+        "covered_by_radar": coordinator.is_covered(key),
         "radar": reading
         and {
             "time": _when(reading.time),
@@ -99,6 +113,7 @@ def _location(coordinator: RainRadarCoordinator, key: str) -> dict[str, Any]:
             "nearest_rain_km": reading.distance_km,
             "nearest_rain_direction": reading.direction,
             "rain_speed_km_h": reading.speed_kmh,
+            "forecast_from": reading.forecast_from,
         },
         "clouds": clouds
         and {"time": _when(clouds.time), "cover_percent": clouds.cover},

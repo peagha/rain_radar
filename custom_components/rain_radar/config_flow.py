@@ -5,6 +5,7 @@ A location is a Home Assistant zone, or a point picked on the map.
 
 from typing import Any, override
 
+import aiohttp
 import probatio
 
 from homeassistant.config_entries import (
@@ -13,6 +14,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import (
@@ -24,6 +26,7 @@ from homeassistant.const import (
     CONF_ZONE,
 )
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
@@ -32,15 +35,20 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
     CONF_MIN_INTENSITY,
+    CONF_RAINBOW_KEY,
     DEFAULT_MIN_INTENSITY,
     DEFAULT_RADIUS_M,
     DOMAIN,
     SUBENTRY_LOCATION,
 )
+from .rainbow import InvalidKeyError, async_get_snapshot
 
 MAX_RADIUS_M = 25000
 
@@ -151,6 +159,13 @@ class RainRadarConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
+    @staticmethod
+    @callback
+    @override
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options."""
+        return RainRadarOptionsFlow()
+
     @classmethod
     @callback
     @override
@@ -159,6 +174,41 @@ class RainRadarConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, type[ConfigSubentryFlow]]:
         """Return what can be added to the entry."""
         return {SUBENTRY_LOCATION: LocationFlow}
+
+
+class RainRadarOptionsFlow(OptionsFlow):
+    """Ask for the key of Rainbow Weather, which is optional."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Check the key and save it. Without one, the forecast is an estimate."""
+        errors = {}
+        if user_input is not None:
+            if not (key := user_input.get(CONF_RAINBOW_KEY, "").strip()):
+                return self.async_create_entry(data={})
+            try:
+                await async_get_snapshot(async_get_clientsession(self.hass), key)
+            except InvalidKeyError:
+                errors["base"] = "invalid_key"
+            except aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_create_entry(data={CONF_RAINBOW_KEY: key})
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Optional(CONF_RAINBOW_KEY): TextSelector(
+                            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                        )
+                    }
+                ),
+                user_input or self.config_entry.options,
+            ),
+            errors=errors,
+        )
 
 
 class LocationFlow(ConfigSubentryFlow):

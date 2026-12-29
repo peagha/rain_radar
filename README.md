@@ -1,6 +1,6 @@
 # Rain Radar
 
-A Home Assistant integration that tells you whether it is raining **right now** in the places you choose, and whether rain is on its way, using weather radar from [RainViewer](https://www.rainviewer.com). No account or API key needed.
+A Home Assistant integration that tells you whether it is raining **right now** in the places you choose, and whether rain is on its way, using weather radar from [RainViewer](https://www.rainviewer.com). No account or API key needed. With a free key, it can use a better forecast.
 
 Add as many locations as you like. Each one gets:
 
@@ -13,7 +13,7 @@ Add as many locations as you like. Each one gets:
 | **Nearest rain** | How far away the nearest rain is, with its direction |
 | **Cloud cover** | How much of the sky within 15 km is covered, in %, seen by the Meteosat satellite |
 | **Radar** | A picture of the radar, about 18 km in each direction near São Paulo's latitude |
-| **Radar forecast** | An animation of the last half hour, then the next hour as estimated (orange bar) |
+| **Radar forecast** | An animation of the last half hour, then the next hour (orange bar) |
 | **Radar time** | When the radar frame was made (diagnostic) |
 
 If the radar can't be read, the entities become **unavailable**. They never report "dry" because a download failed.
@@ -33,22 +33,26 @@ To stop watching a zone, delete its location from the integration. The zone itse
 ## Settings for each location
 
 - **Radius:** how close rain has to be to count. The default is 2 km. For a zone it is a number, on the map it is the circle around the pin. One radar pixel is about 1 km wide, so much smaller values make no difference. The size of the zone itself is not used.
-- **Minimum rain:** weaker rain counts as dry. The default is 0.5 mm/h.
+- **Minimum rain:** weaker rain counts as dry, and is left out of the pictures. The default is 0.5 mm/h.
 
-## How far to trust "Rain approaching"
+## The forecast
 
-It takes the last 30 minutes of radar, works out where the rain is heading, and moves it along in a straight line. It can't see rain that forms on the spot, or that fades on its way.
+"Rain approaching", "Rain expected at" and the animation can come from two sources. The picture and the `source` attribute of "Rain approaching" say which one was used.
 
-Replayed on recorded radar from four Australian cities, about 2 out of 3 warnings came true within an hour, and half of the arrivals were predicted to within 8 minutes. It caught a little over half of all arrivals. That is a small sample, so expect different numbers where you live.
+**Rainbow Weather (recommended).** A radar forecast by [Rainbow Weather](https://rainbow.ai). Create a free key at [developer.rainbow.ai](https://developer.rainbow.ai), then open the integration in **Settings > Devices & services**, choose the gear, and enter it there.
 
-It shows **unknown** when there is rain nearby but its movement isn't clear. The **Radar forecast** animation uses the same estimate, and leaves the forecast out in that case.
+- It is only asked when the radar shows rain within about 70 km, and at most 250 times a day. The free plan has 10,000 requests a month.
+- When it misses most of the rain that the radar shows, it is not used, since its forecast would be about the wrong rain.
+- It is best at where and when. How hard it will rain is less certain.
+
+**Estimate.** Without a key, or when Rainbow can't be used, the last 30 minutes of radar are moved along in a straight line. This can't see rain that forms on the spot, or that fades on its way. Replayed on recorded radar from four Australian cities, about 2 out of 3 warnings came true within an hour, and it caught a little over half of all arrivals. That is a small sample, so expect different numbers where you live. It shows **unknown** when there is rain nearby but its movement isn't clear.
 
 ## Limits
 
 - Radar frames come every 10 minutes and arrive some minutes late, so a sudden storm can get there first.
 - Radar sees rain in the air. Some of it may never reach the ground, and very light rain can be missed.
 - The nearest rain is looked for up to about 70 km in each direction, less far from the equator.
-- Places without radar coverage look dry. Check the [RainViewer map](https://www.rainviewer.com) for yours first.
+- Places that no radar reaches are shown as **unavailable**.
 - Clouds are only available where Meteosat can see: Europe, Africa, the Atlantic and most of South America. Its image is 20 to 40 minutes old, and high clouds can appear some kilometers from where they are.
 - The intensity is an estimate from the radar signal, not a measurement.
 
@@ -68,7 +72,9 @@ The action **Rain Radar: Refresh** (`rain_radar.refresh`) does the same. Run it 
 
 Weather data by [RainViewer](https://www.rainviewer.com), free for personal and educational use. Cloud cover contains [EUMETSAT](https://view.eumetsat.int) Meteosat data. Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
 
-The integration only contacts these three services. RainViewer and OpenStreetMap see which map tiles are requested. EUMETSAT is asked for an area of 30 km around each location, rounded to about 1 km.
+Forecast, if you use it, © [Rainbow Weather](https://rainbow.ai).
+
+The integration only contacts these services. RainViewer, Rainbow and OpenStreetMap see which map tiles are requested. EUMETSAT is asked for an area of 30 km around each location, rounded to about 1 km.
 
 ## License
 

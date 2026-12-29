@@ -90,6 +90,11 @@
         "state": {
           "on": "Approaching",
           "off": "No"
+        },
+        "state_attributes": {
+          "source": {
+            "name": "Source"
+          }
         }
       }
     },
@@ -143,6 +148,24 @@
   "exceptions": {
     "not_loaded": {
       "message": "Rain Radar is not running. Check it in Settings > Devices & services."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Forecast",
+        "description": "With a key from Rainbow Weather, \"Rain approaching\" and the forecast animation use its radar forecast. Without one, they use a simpler estimate. The free plan is enough: Rain Radar makes at most 250 requests a day.",
+        "data": {
+          "rainbow_api_key": "Rainbow Weather API key"
+        },
+        "data_description": {
+          "rainbow_api_key": "Create it at developer.rainbow.ai. Leave empty to stop using it."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "Rainbow Weather does not accept this key.",
+      "cannot_connect": "Could not reach Rainbow Weather. Try again later."
     }
   }
 }

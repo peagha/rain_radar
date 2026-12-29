@@ -7,7 +7,7 @@ from itertools import pairwise
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 from .palette import UNIVERSAL_BLUE
 
@@ -33,6 +33,36 @@ DIRECTIONS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 DBZ_BY_COLOR = {tuple(bytes.fromhex(k)): dbz for k, dbz in UNIVERSAL_BLUE.items()}
 
 type Tile = tuple[int, int]
+
+# Rainbow gives the reflectivity as a number. These are the colours of the radar for it.
+_KNOWN = sorted((dbz, tuple(bytes.fromhex(k))) for k, dbz in UNIVERSAL_BLUE.items())
+COLOR_BY_DBZ = {
+    dbz: max((known for known in _KNOWN if known[0] <= dbz), default=(0, (0, 0, 0, 0)))[
+        1
+    ]
+    for dbz in range(-32, 96)
+}
+
+# The colour bar under the pictures: where each colour starts in dBZ, and a word
+LEGEND = (
+    (15, "drizzle"),
+    (20, "light"),
+    (25, "light"),
+    (30, "moderate"),
+    (35, "moderate"),
+    (40, "heavy"),
+    (45, "heavy"),
+    (50, "heavy"),
+    (55, "hail"),
+)
+LEGEND_HEIGHT = 48
+RAIN_OPACITY = 0.72
+
+# The forecast of Rainbow starts from its own view of the rain now. Where that misses
+# most of the rain on the radar, the forecast is about the wrong rain.
+MATCH_RINGS_KM = (10, 50)
+MATCH_MIN_SHARE = 0.005  # below this it is one small shower, or noise
+MATCH_SEEN = 1 / 3
 
 
 class UnknownColorError(Exception):
@@ -90,6 +120,10 @@ class Spot:
         }
 
 
+RAINBOW = "Rainbow"
+ESTIMATE = "estimate"
+
+
 @dataclass(frozen=True)
 class Reading:
     """What the radar showed at one location."""
@@ -102,6 +136,7 @@ class Reading:
     distance_km: float | None  # None when there is no rain in the picture
     direction: str | None
     speed_kmh: int | None  # how fast the rain moves, None when it can't be told
+    forecast_from: str  # RAINBOW or ESTIMATE
     picture: bytes
     animation: bytes
 
@@ -110,6 +145,20 @@ def decode(data: bytes) -> Image.Image:
     """Open a downloaded tile. Raises OSError if it is not a picture."""
     with Image.open(io.BytesIO(data)) as image:
         return image.convert("RGBA")
+
+
+def decode_reflectivity(data: bytes) -> Image.Image:
+    """Open a tile with dBZ values, and draw it in the colours of the radar.
+
+    The value is in red, 32 too high. Its top bit is snow. Transparent is no data.
+    """
+    pixels = np.asarray(decode(data))
+    colors = np.array(
+        [COLOR_BY_DBZ[(value & 127) - 32] for value in range(256)], dtype=np.uint8
+    )
+    drawn = colors[pixels[..., 0]]
+    drawn[pixels[..., 3] == 0] = 0
+    return Image.fromarray(drawn, "RGBA")
 
 
 def rain_rate(color: tuple[int, int, int, int]) -> float:
@@ -179,6 +228,56 @@ def wet_pixels(rain: np.ndarray, minimum: float) -> np.ndarray:
         padded[y : y + height, x : x + width] for y in range(3) for x in range(3)
     )
     return wet & (around >= 3)
+
+
+def hide_weak(radar: Image.Image, minimum: float) -> Image.Image:
+    """Leave out what is too weak to count as rain, so the picture says the same."""
+    pixels = np.array(radar)
+    pixels[rain_map(radar) < minimum] = 0
+    return Image.fromarray(pixels, "RGBA")
+
+
+def distances_km(spot: Spot, across: int = VIEW) -> np.ndarray:
+    """Return how far each radar pixel is from the location."""
+    left, top, width = spot.view(RADAR_ZOOM, across)
+    x, y = spot.pixel(RADAR_ZOOM)
+    steps = np.arange(width) + 0.5
+    return np.hypot(steps[None, :] - (x - left), steps[:, None] - (y - top)) * (
+        spot.km_per_pixel
+    )
+
+
+def sees_the_same(spot: Spot, radar: np.ndarray, other: np.ndarray) -> bool:
+    """Tell if another view of the rain now has most of what the radar shows."""
+    away = distances_km(spot)
+    for ring in MATCH_RINGS_KM:
+        near = away <= ring
+        share = (radar[near] >= spot.min_intensity).mean()
+        seen = (other[near] >= spot.min_intensity).mean()
+        if share >= MATCH_MIN_SHARE and seen < share * MATCH_SEEN:
+            return False
+    return True
+
+
+def first_rain(
+    spot: Spot, steps: list[tuple[datetime, np.ndarray]], now: datetime
+) -> datetime | None:
+    """Return when a forecast has rain here, within the hour.
+
+    The steps are far apart, so this looks between them where the limit is reached.
+    """
+    here = distances_km(spot) <= max(spot.radius_km, spot.km_per_pixel)
+    last = now + timedelta(minutes=FORECAST_MINUTES)
+    before: tuple[datetime, float] | None = None
+    for time, rain in steps:
+        strongest = float(rain[here].max())
+        if time >= now and strongest >= spot.min_intensity:
+            if before is not None and before[1] < spot.min_intensity:
+                part = (spot.min_intensity - before[1]) / (strongest - before[1])
+                time = before[0] + (time - before[0]) * part
+            return max(time, now) if time <= last else None
+        before = (time, strongest)
+    return None
 
 
 def shift_between(
@@ -289,96 +388,151 @@ def look_around(
     return False, None, distance, direction
 
 
+def pale(base: Image.Image) -> Image.Image:
+    """Return the map in light grey, with its names still dark."""
+    grey = ImageEnhance.Brightness(ImageOps.grayscale(base)).enhance(1.15)
+    return ImageOps.colorize(grey, black=(40, 40, 40), white=(252, 252, 252))
+
+
+def legend(credit: str) -> Image.Image:
+    """Return the colour bar with its words, and who made the data."""
+    width = PICTURE * MAP_SCALE
+    panel = Image.new("RGB", (width, LEGEND_HEIGHT), (250, 250, 250))
+    pen = ImageDraw.Draw(panel)
+    font = ImageFont.load_default(12)
+    part = (width - 16) / len(LEGEND)
+    words: dict[str, list[float]] = {}
+    for number, (dbz, word) in enumerate(LEGEND):
+        left = 8 + number * part
+        pen.rectangle((left, 5, left + part - 1, 14), fill=on_map(COLOR_BY_DBZ[dbz]))
+        words.setdefault(word, []).append(left + part / 2)
+    for word, places in words.items():
+        middle = (places[0] + places[-1]) / 2
+        pen.text((middle, 23), word, (60, 60, 60), font, anchor="mm")
+    pen.text((8, 39), credit, (90, 90, 90), ImageFont.load_default(11), anchor="lm")
+    return panel
+
+
+def on_map(color: tuple[int, ...]) -> tuple[int, ...]:
+    """Return how a radar colour looks over an empty part of the map."""
+    return tuple(
+        round(value * RAIN_OPACITY + 255 * (1 - RAIN_OPACITY)) for value in color[:3]
+    )
+
+
 def paint(
     spot: Spot,
     radar: Image.Image,
     base: Image.Image | None,
     label: str,
     *,
-    moved: tuple[float, float] | None = None,
+    moved: tuple[float, float] = (0, 0),
+    forecast: bool = False,
+    progress: float | None = None,
+    credit: str = "RainViewer",
 ) -> Image.Image | None:
-    """Draw the radar over the map, with the watched circle in the middle.
+    """Draw the radar and the map, with the watched circle in the middle.
 
-    For a forecast, the rain is moved by this many radar pixels. Returns None when
-    that needs rain from outside the radar picture.
+    The rain can be moved by a number of radar pixels. Returns None when that needs
+    rain from outside the radar picture.
     """
     left, top, across = spot.view(RADAR_ZOOM, radar.width)
     x, y = spot.pixel(RADAR_ZOOM)
-    shift_x, shift_y = moved or (0, 0)
-    left, top = x - left - PICTURE / 2 - shift_x, y - top - PICTURE / 2 - shift_y
+    left, top = x - left - PICTURE / 2 - moved[0], y - top - PICTURE / 2 - moved[1]
     if min(left, top) < 0 or max(left, top) + PICTURE > across:
         return None
 
     width = PICTURE * MAP_SCALE
-    canvas = Image.new("RGBA", (width, width), (232, 236, 239, 255))
-    if base is not None:
-        # Faded, so that the rain stands out
-        canvas = Image.blend(base.convert("L").convert("RGBA"), canvas, 0.45)
     rain = radar.resize(
         (width, width),
         Image.Resampling.BILINEAR,
         box=(left, top, left + PICTURE, top + PICTURE),
     )
-    # See-through, so that the map stays readable under the rain
-    rain.putalpha(rain.getchannel("A").point(lambda alpha: alpha * 2 // 3))
+    rain.putalpha(rain.getchannel("A").point(lambda alpha: alpha * RAIN_OPACITY))
+    canvas = Image.new("RGBA", (width, width), "white")
     canvas.alpha_composite(rain)
+    canvas = canvas.convert("RGB")
+    if base is not None:
+        # The map goes over the rain like ink on glass, so its names stay readable
+        canvas = ImageChops.multiply(canvas, pale(base))
 
     pen = ImageDraw.Draw(canvas)
     middle = width / 2
     reach = max(spot.radius_km / spot.km_per_pixel * MAP_SCALE, 5)
-    for grow, color, line in ((1, "white", 5), (0, (200, 0, 60), 3)):
+    for grow, color, line in ((1, "white", 6), (0, (200, 0, 60), 3)):
         edge = reach + grow
         box = (middle - edge, middle - edge, middle + edge, middle + edge)
         pen.ellipse(box, outline=color, width=line)
 
-    bar = (20, 28, 38) if moved is None else (150, 70, 0)
-    pen.rectangle((0, 0, width, 26), fill=bar)
+    pen.rectangle((0, 0, width, 26), fill=(150, 70, 0) if forecast else (20, 28, 38))
     pen.text((8, 13), label, "white", ImageFont.load_default(15), anchor="lm")
-    credit = "Weather data by RainViewer"
+    if progress is not None:
+        pen.rectangle((0, 26, width * progress, 28), fill=(216, 90, 48))
     if base is not None:
-        credit += " | Map © OpenStreetMap contributors"
-    pen.rectangle((0, width - 18, width, width), fill=(20, 28, 38))
-    pen.text((8, width - 9), credit, "white", ImageFont.load_default(11), anchor="lm")
-    return canvas.convert("RGB")
+        credit += " · Map © OpenStreetMap contributors"
+    picture = Image.new("RGB", (width, width + LEGEND_HEIGHT))
+    picture.paste(canvas, (0, 0))
+    picture.paste(legend(credit), (0, width))
+    return picture
 
 
 def draw(spot: Spot, radar: Image.Image, base: Image.Image | None, label: str) -> bytes:
     """Return the picture of the newest radar frame."""
     output = io.BytesIO()
-    paint(spot, radar, base, label).save(output, "PNG", optimize=True)
+    paint(spot, hide_weak(radar, spot.min_intensity), base, label).save(
+        output, "PNG", optimize=True
+    )
     return output.getvalue()
 
 
+@dataclass(frozen=True)
+class Scene:
+    """One moment of the animation."""
+
+    label: str
+    radar: Image.Image
+    milliseconds: int
+    moved: tuple[float, float] = (0, 0)
+    forecast: bool = False
+
+
 def animate(
-    spot: Spot,
-    frames: list[tuple[str, Image.Image]],
-    wide: Image.Image,
-    speed: tuple[float, float] | None,
-    base: Image.Image | None,
-    forecast_labels: list[tuple[int, str]],
+    spot: Spot, scenes: list[Scene], base: Image.Image | None, credit: str
 ) -> bytes:
-    """Return a GIF of the last radar frames, and the next hour if it is known.
+    """Return the scenes as a GIF."""
+    clean = {
+        id(scene.radar): hide_weak(scene.radar, spot.min_intensity) for scene in scenes
+    }
+    pictures, durations = [], []
+    for number, scene in enumerate(scenes, 1):
+        picture = paint(
+            spot,
+            clean[id(scene.radar)],
+            base,
+            scene.label,
+            moved=scene.moved,
+            forecast=scene.forecast,
+            progress=number / len(scenes),
+            credit=credit,
+        )
+        if picture is None:
+            break
+        pictures.append(picture)
+        durations.append(scene.milliseconds)
+    durations[-1] = 1500
 
-    The labels of the forecast come with their minutes after the newest frame.
-    """
-    pictures = [paint(spot, radar, base, label) for label, radar in frames]
-    # Time passes at the same pace in the radar and the forecast
-    durations = [300] * len(frames)
-    if speed is not None:
-        for minutes, label in forecast_labels:
-            moved = (speed[0] * minutes, speed[1] * minutes)
-            if (picture := paint(spot, wide, base, label, moved=moved)) is None:
-                break
-            pictures.append(picture)
-            durations.append(150)
-    durations[-1] = 1000
-
-    # One palette for all, so that the map doesn't flicker
+    # One palette for all, so that the map doesn't flicker. The radar colours get their
+    # own places in it, or the rare ones would turn into something else.
     width, height = pictures[0].size
     sheet = Image.new("RGB", (width, height * len(pictures)))
     for number, picture in enumerate(pictures):
         sheet.paste(picture, (0, number * height))
-    palette = sheet.resize((width // 2, sheet.height // 2)).quantize(128)
+    own = [value for dbz, _ in LEGEND for value in on_map(COLOR_BY_DBZ[dbz])]
+    common = sheet.resize((width // 2, sheet.height // 2), Image.Resampling.NEAREST)
+    room = 256 - len(LEGEND)
+    colors = common.quantize(room, Image.Quantize.MEDIANCUT).getpalette()[: room * 3]
+    palette = Image.new("P", (1, 1))
+    palette.putpalette(colors + own)
     first, *rest = (
         picture.quantize(palette=palette, dither=Image.Dither.NONE)
         for picture in pictures

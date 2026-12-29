@@ -13,16 +13,19 @@ from custom_components.rain_radar.clouds import cloud_cover
 from custom_components.rain_radar.const import DOMAIN
 from custom_components.rain_radar.radar import (
     UnknownColorError,
+    decode_reflectivity,
     describe_movement,
+    hide_weak,
     rain_rate,
 )
+from custom_components.rain_radar.rainbow import SNAPSHOT_URL
 from homeassistant.components.image import async_get_image
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from .conftest import HEAVY, HOME, LIGHT, blob
+from .conftest import HEAVY, HOME, LIGHT, blob, png
 
 PARK = (HOME[0] - 0.2, HOME[1] + 0.2)
 ZONES = {
@@ -106,7 +109,7 @@ async def test_raining(hass, radar):
     assert float(hass.states.get(INTENSITY).state) == 23.7
     image = await async_get_image(hass, "image.home_radar")
     with Image.open(io.BytesIO(image.content)) as picture:
-        assert picture.size == (512, 512)
+        assert picture.size == (512, 560)
 
 
 async def test_light_rain_below_minimum_is_dry(hass, radar):
@@ -306,6 +309,7 @@ async def test_animation_moves_the_rain_here(hass, radar):
     await setup(hass)
     count, last = await frames_of(hass)
     assert count == 4 + 12
+    assert last.size == (512, 560)
     assert is_rain(last.getpixel((256, 256)))
     assert not is_rain(last.getpixel((480, 256)))
 
@@ -351,7 +355,8 @@ async def test_never_over_the_request_limit(hass, radar, aioclient_mock):
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     radar_calls = [c for c in aioclient_mock.mock_calls if "rainviewer" in str(c[1])]
-    assert len(radar_calls) == 41  # the list of frames, and 40 tiles
+    tiles = [c for c in radar_calls if "/v2/radar/" in str(c[1])]
+    assert len(tiles) == 40
 
 
 async def test_second_location_shares_the_download(hass, radar, aioclient_mock):
@@ -535,7 +540,9 @@ async def test_refresh_shows_problems(hass, radar):
     assert "tilecache.rainviewer.com: 503" in answer["radar"]["problems"]
     assert answer["satellite"]["ok"] is False
     assert "EUMETSAT" in answer["satellite"]["error"]
-    assert answer["locations"] == [{"name": "Home", "radar": None, "clouds": None}]
+    assert answer["locations"] == [
+        {"name": "Home", "covered_by_radar": True, "radar": None, "clouds": None}
+    ]
 
 
 async def test_refresh_shows_a_satellite_that_cannot_see(hass, radar):
@@ -561,3 +568,141 @@ async def test_refresh_when_not_running(hass, radar):
     await hass.config_entries.async_unload(entry.entry_id)
     with pytest.raises(ServiceValidationError):
         await refresh(hass)
+
+
+async def with_rainbow(hass, key="secret"):
+    """Set up the integration and enter a Rainbow key."""
+    entry = await setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"rainbow_api_key": key}
+    )
+    await hass.async_block_till_done()
+    return entry, result
+
+
+def rainbow_tiles(aioclient_mock):
+    """Return the requests that count."""
+    return [c for c in aioclient_mock.mock_calls if "/precip-global/" in str(c[1])]
+
+
+async def test_rainbow_decides(hass, radar, aioclient_mock):
+    """The rain on the radar passes by, but Rainbow knows that it will turn."""
+    now = dt_util.utcnow()
+    frames = moving(now, 18, 24, 30, 36)
+    radar.serve(
+        *frames, rainbow=(now, blob(36, 0), blob(30, 0), blob(18, 0), blob(0, 0))
+    )
+    _, result = await with_rainbow(hass)
+    assert result["type"] == "create_entry"
+    approaching = hass.states.get("binary_sensor.home_rain_approaching")
+    assert approaching.state == "on"
+    assert approaching.attributes["source"] == "Rainbow"
+    arrival = dt_util.parse_datetime(hass.states.get(ARRIVAL).state)
+    assert 40 <= (arrival - now).total_seconds() / 60 <= 60
+    count, last = await frames_of(hass)
+    assert count == 4 + 3
+    assert is_rain(last.getpixel((256, 256)))
+
+    calls = rainbow_tiles(aioclient_mock)
+    assert calls
+    assert all("secret" not in str(call[1]) for call in calls)
+    assert all(call[3]["Ocp-Apim-Subscription-Key"] == "secret" for call in calls)
+    answer = await refresh(hass)
+    assert answer["forecast"]["rainbow"] == "ok"
+    assert answer["forecast"]["requests_today"] == len(calls)
+    assert "secret" not in str(answer)
+    # Nothing new, so nothing is asked again
+    assert len(rainbow_tiles(aioclient_mock)) == len(calls)
+
+
+async def test_rainbow_that_misses_the_rain_is_not_used(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, [], [], [], []))
+    await with_rainbow(hass)
+    approaching = hass.states.get("binary_sensor.home_rain_approaching")
+    assert approaching.state == "on"  # what the radar says
+    assert approaching.attributes["source"] == "estimate"
+
+
+async def test_rainbow_is_not_asked_when_there_is_no_rain(hass, radar, aioclient_mock):
+    now = dt_util.utcnow()
+    radar.serve((now, []), rainbow=(now, [], [], [], []))
+    await with_rainbow(hass)
+    assert not rainbow_tiles(aioclient_mock)
+
+
+async def test_rainbow_daily_limit(hass, radar, aioclient_mock, hass_storage):
+    now = dt_util.utcnow()
+    hass_storage["rain_radar.requests"] = {
+        "version": 1,
+        "data": {"day": dt_util.now().date().isoformat(), "requests": 249},
+    }
+    rain = blob(30, 0)
+    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, rain, rain, rain, rain))
+    await with_rainbow(hass)
+    assert not rainbow_tiles(aioclient_mock)
+    approaching = hass.states.get("binary_sensor.home_rain_approaching")
+    assert approaching.attributes["source"] == "estimate"
+
+
+async def test_rainbow_down_leaves_the_rest_alone(hass, radar, aioclient_mock):
+    now = dt_util.utcnow()
+    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, [], [], [], []))
+    await with_rainbow(hass)
+    radar.serve(*moving(now + timedelta(minutes=10), 42, 36, 30, 24))
+    aioclient_mock.get(SNAPSHOT_URL, status=500)
+    answer = await refresh(hass)
+    assert "500" in answer["forecast"]["rainbow"]
+    assert hass.states.get("binary_sensor.home_rain_approaching").state == "on"
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(401, "invalid_key"), (500, "cannot_connect")]
+)
+async def test_rainbow_key_is_checked(hass, radar, aioclient_mock, status, error):
+    radar.serve((dt_util.utcnow(), []))
+    aioclient_mock.get(SNAPSHOT_URL, status=status)
+    entry, result = await with_rainbow(hass, "wrong")
+    assert result["errors"] == {"base": error}
+    assert not entry.options
+
+
+async def test_rainbow_key_can_be_removed(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve((now, []), rainbow=(now, [], [], [], []))
+    entry, _ = await with_rainbow(hass)
+    assert entry.options == {"rainbow_api_key": "secret"}
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {})
+    await hass.async_block_till_done()
+    assert not entry.options
+    assert (await refresh(hass))["forecast"] == {"rainbow": "no key"}
+
+
+async def test_no_radar_coverage_is_unavailable_not_dry(hass, radar):
+    radar.serve((dt_util.utcnow(), []), covered=False)
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "unavailable"
+    (home,) = (await refresh(hass))["locations"]
+    assert home["covered_by_radar"] is False
+
+
+def test_reflectivity_gets_the_colours_of_the_radar():
+    image = Image.new("RGBA", (4, 1), (0, 0, 0, 0))
+    image.putpixel((0, 0), (20 + 32, 9, 9, 255))
+    image.putpixel((1, 0), (45 + 32 + 128, 9, 9, 255))  # snow
+    image.putpixel((2, 0), (0, 0, 0, 255))
+    drawn = decode_reflectivity(png(image))
+    assert drawn.getpixel((0, 0)) == LIGHT
+    assert drawn.getpixel((1, 0)) == HEAVY
+    assert drawn.getpixel((2, 0))[3] == 0
+    assert drawn.getpixel((3, 0))[3] == 0
+
+
+def test_weak_echoes_are_hidden():
+    image = Image.new("RGBA", (2, 1), LIGHT)
+    image.putpixel((1, 0), HEAVY)
+    hidden = hide_weak(image, 1)
+    assert hidden.getpixel((0, 0))[3] == 0
+    assert hidden.getpixel((1, 0)) == HEAVY

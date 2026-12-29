@@ -1,6 +1,6 @@
 """Raining or not, and whether rain is coming."""
 
-from typing import override
+from typing import Any, override
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.core import HomeAssistant
@@ -47,3 +47,9 @@ class ApproachingSensor(RainRadarEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return if rain is approaching."""
         return self.reading.approaching if self.reading else None
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return where the forecast comes from."""
+        return {"source": self.reading.forecast_from} if self.reading else None
