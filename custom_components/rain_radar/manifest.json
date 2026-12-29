@@ -1,6 +1,7 @@
 {
   "domain": "rain_radar",
   "name": "Rain Radar",
+  "categories": ["weather_alerts"],
   "codeowners": ["@peagha"],
   "config_flow": true,
   "documentation": "https://github.com/peagha/rain_radar",
