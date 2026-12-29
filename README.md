@@ -6,8 +6,8 @@ Add as many locations as you like. Each one gets:
 
 | Entity | What it shows |
 |---|---|
-| **Raining** | On when the radar shows rain inside the circle you drew |
-| **Rain intensity** | The strongest rain inside that circle, in mm/h |
+| **Raining** | On when the radar shows rain within the radius you chose |
+| **Rain intensity** | The strongest rain within that radius, in mm/h |
 | **Rain approaching** | On when it is dry, but rain should arrive within an hour |
 | **Rain expected at** | When it should arrive |
 | **Nearest rain** | How far away the nearest rain is, with its direction |
@@ -23,13 +23,15 @@ Needs Home Assistant 2026.10 or newer.
 
 1. Go to **Settings > Marketplace > Add from link** and enter `peagha/rain_radar`. You need to connect a GitHub account for this. On Home Assistant 2026.10, add it as a custom repository in HACS.
 2. Install **Rain Radar** and restart Home Assistant.
-3. Go to **Settings > Devices & services > Add integration** and choose **Rain Radar**.
+3. Go to **Settings > Devices & services > Add integration** and choose **Rain Radar**. Your Home Assistant zones are already selected. Remove the ones you don't need.
 
-To watch more places, open the integration and choose **Add location**.
+To watch more places, open the integration and choose **Add location**. You can pick a zone, or a point on the map. When you move a zone, its sensors follow. New zones are not added by themselves.
+
+To stop watching a zone, delete its location from the integration. The zone itself is not touched, and you can add it again later.
 
 ## Settings for each location
 
-- **Location:** drag the pin, and resize the circle to choose how close rain has to be. The default is 2 km. One radar pixel is about 1 km wide, so much smaller circles make no difference.
+- **Radius:** how close rain has to be to count. The default is 2 km. For a zone it is a number, on the map it is the circle around the pin. One radar pixel is about 1 km wide, so much smaller values make no difference. The size of the zone itself is not used.
 - **Minimum rain:** weaker rain counts as dry. The default is 0.5 mm/h.
 
 ## How far to trust "Rain approaching"

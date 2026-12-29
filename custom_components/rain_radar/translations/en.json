@@ -5,14 +5,16 @@
     },
     "step": {
       "user": {
-        "title": "Location to watch",
+        "title": "Where do you want to watch the rain?",
+        "description": "You can add more places later, from your zones or on the map.",
         "data": {
-          "location": "Location",
-          "min_intensity": "Minimum rain",
-          "name": "Name"
+          "zone": "Zones",
+          "radius": "Radius",
+          "min_intensity": "Minimum rain"
         },
         "data_description": {
-          "location": "Rain anywhere inside the circle counts.",
+          "zone": "Your Home Assistant zones. Remove the ones you don't want to watch.",
+          "radius": "Rain within this distance counts. The zone's own size is not used.",
           "min_intensity": "Weaker rain than this counts as dry."
         }
       }
@@ -29,12 +31,42 @@
         "reconfigure": "Change location"
       },
       "step": {
-        "location": {
-          "title": "Location to watch",
+        "user": {
+          "title": "What do you want to add?",
+          "menu_options": {
+            "zone": "One of my zones",
+            "map": "A point on the map"
+          }
+        },
+        "zone": {
+          "title": "Add a zone",
           "data": {
+            "zone": "Zone",
+            "radius": "Radius",
+            "min_intensity": "Minimum rain"
+          },
+          "data_description": {
+            "radius": "Rain within this distance counts. The zone's own size is not used.",
+            "min_intensity": "Weaker rain than this counts as dry."
+          }
+        },
+        "zone_settings": {
+          "title": "Change the settings",
+          "data": {
+            "radius": "Radius",
+            "min_intensity": "Minimum rain"
+          },
+          "data_description": {
+            "radius": "Rain within this distance counts. The zone's own size is not used.",
+            "min_intensity": "Weaker rain than this counts as dry."
+          }
+        },
+        "map": {
+          "title": "Point on the map",
+          "data": {
+            "name": "Name",
             "location": "Location",
-            "min_intensity": "Minimum rain",
-            "name": "Name"
+            "min_intensity": "Minimum rain"
           },
           "data_description": {
             "location": "Rain anywhere inside the circle counts.",

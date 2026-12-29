@@ -12,17 +12,22 @@ from custom_components.rain_radar.const import DOMAIN
 from custom_components.rain_radar.radar import UnknownColorError, rain_rate
 from homeassistant.components.image import async_get_image
 from homeassistant.config_entries import ConfigSubentry
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from .conftest import HEAVY, HOME, LIGHT, blob
 
+PARK = (HOME[0] - 0.2, HOME[1] + 0.2)
+ZONES = {
+    "zone": {"name": "Park", "latitude": PARK[0], "longitude": PARK[1], "radius": 100}
+}
 RAINING = "binary_sensor.home_raining"
 INTENSITY = "sensor.home_rain_intensity"
 ARRIVAL = "sensor.home_rain_expected_at"
 
 
-def form(name="Home", where=HOME, radius=2000, minimum=0.5):
-    """Return a filled-in form."""
+def form(name="Away", where=HOME, radius=2000, minimum=0.5):
+    """Return a filled-in map form."""
     return {
         "name": name,
         "location": {"latitude": where[0], "longitude": where[1], "radius": radius},
@@ -30,16 +35,34 @@ def form(name="Home", where=HOME, radius=2000, minimum=0.5):
     }
 
 
-async def setup(hass, **kwargs):
+async def setup(hass, *, radius=2000, minimum=0.5, zones=("zone.home",)):
     """Set up the integration the way a person would."""
+    hass.config.latitude, hass.config.longitude = HOME
+    hass.config.location_name = "Home"
+    assert await async_setup_component(hass, "zone", ZONES)
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert flow["type"] == "form"
     result = await hass.config_entries.flow.async_configure(
-        flow["flow_id"], form(**kwargs)
+        flow["flow_id"],
+        {"zone": list(zones), "radius": radius / 1000, "min_intensity": minimum},
     )
     assert result["type"] == "create_entry"
     await hass.async_block_till_done()
     return result["result"]
+
+
+async def add(hass, entry, kind, user_input):
+    """Add a location the way a person would."""
+    flows = hass.config_entries.subentries
+    flow = await flows.async_init(
+        (entry.entry_id, "location"), context={"source": "user"}
+    )
+    if flow["type"] == "menu":
+        flow = await flows.async_configure(flow["flow_id"], {"next_step_id": kind})
+    assert flow["step_id"] == kind
+    result = await flows.async_configure(flow["flow_id"], user_input)
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
 
 
 async def later(hass, freezer, **kwargs):
@@ -220,14 +243,7 @@ async def test_second_location_shares_the_download(hass, radar, aioclient_mock):
     entry = await setup(hass)
     aioclient_mock.mock_calls.clear()
 
-    flow = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "location"), context={"source": "user"}
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        flow["flow_id"], form("Away", (HOME[0] - 0.1, HOME[1] + 0.1))
-    )
-    assert result["type"] == "create_entry"
-    await hass.async_block_till_done()
+    await add(hass, entry, "map", form("Away", (HOME[0] - 0.1, HOME[1] + 0.1)))
 
     assert hass.states.get(RAINING).state == "on"
     assert hass.states.get("binary_sensor.away_raining").state == "off"
@@ -235,22 +251,104 @@ async def test_second_location_shares_the_download(hass, radar, aioclient_mock):
     assert len(radar_calls) == 1
 
 
-async def test_change_location(hass, radar):
-    radar.serve((dt_util.utcnow(), [(*HOME, LIGHT)]))
-    entry = await setup(hass, minimum=5)
-    assert hass.states.get(RAINING).state == "off"
-    subentry_id = next(iter(entry.subentries))
+async def change(hass, entry, title, user_input):
+    """Change a location the way a person would."""
+    subentry = next(s for s in entry.subentries.values() if s.title == title)
     flow = await hass.config_entries.subentries.async_init(
         (entry.entry_id, "location"),
-        context={"source": "reconfigure", "subentry_id": subentry_id},
+        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
     )
     assert flow["type"] == "form"
     result = await hass.config_entries.subentries.async_configure(
-        flow["flow_id"], form(minimum=0.5)
+        flow["flow_id"], user_input
     )
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
+
+
+async def test_change_zone_settings(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*HOME, LIGHT)]))
+    entry = await setup(hass, minimum=5)
+    assert hass.states.get(RAINING).state == "off"
+    await change(hass, entry, "Home", {"radius": 3, "min_intensity": 0.5})
     assert hass.states.get(RAINING).state == "on"
+    (subentry,) = entry.subentries.values()
+    assert subentry.data["radius"] == 3000
+    assert subentry.data["zone"] == "zone.home"
+
+
+async def test_change_point_on_the_map(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*HOME, HEAVY)]))
+    entry = await setup(hass)
+    await add(hass, entry, "map", form(where=PARK))
+    assert hass.states.get("binary_sensor.away_raining").state == "off"
+    await change(hass, entry, "Away", form(where=HOME))
+    assert hass.states.get("binary_sensor.away_raining").state == "on"
+
+
+async def test_all_zones_are_suggested(hass, radar):
+    radar.serve((dt_util.utcnow(), []))
+    assert await async_setup_component(hass, "zone", ZONES)
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    suggested = flow["data_schema"]({})["zone"]
+    assert set(suggested) == {"zone.home", "zone.park"}
+
+
+async def test_several_zones(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*PARK, HEAVY)]))
+    await setup(hass, zones=["zone.home", "zone.park"])
+    assert hass.states.get(RAINING).state == "off"
+    assert hass.states.get("binary_sensor.park_raining").state == "on"
+
+
+async def test_ignoring_a_zone_sticks(hass, radar):
+    """A removed zone stays away after a restart, and can be added again."""
+    radar.serve((dt_util.utcnow(), []))
+    entry = await setup(hass, zones=["zone.home", "zone.park"])
+    park = next(s for s in entry.subentries.values() if s.title == "Park")
+    hass.config_entries.async_remove_subentry(entry, park.subentry_id)
+    await hass.async_block_till_done()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.park_raining") is None
+    assert hass.states.get(RAINING).state == "off"
+
+    await add(
+        hass, entry, "zone", {"zone": "zone.park", "radius": 2, "min_intensity": 0.5}
+    )
+    assert hass.states.get("binary_sensor.park_raining").state == "off"
+
+
+async def test_add_zone_later(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*PARK, HEAVY)]))
+    entry = await setup(hass)
+    await add(
+        hass, entry, "zone", {"zone": "zone.park", "radius": 2, "min_intensity": 0.5}
+    )
+    assert hass.states.get("binary_sensor.park_raining").state == "on"
+
+
+async def test_follows_a_zone_that_moves_and_survives_its_removal(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*HOME, HEAVY)]))
+    await setup(hass, zones=["zone.park"])
+    assert hass.states.get("binary_sensor.park_raining").state == "off"
+
+    zone = hass.states.get("zone.park")
+    place = {"latitude": HOME[0], "longitude": HOME[1]}
+    hass.states.async_set("zone.park", zone.state, {**zone.attributes, **place})
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.park_raining").state == "on"
+
+    hass.states.async_remove("zone.park")
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.park_raining").state == "on"
+
+
+async def test_no_zones(hass, radar):
+    radar.serve((dt_util.utcnow(), [(*HOME, HEAVY)]))
+    entry = await setup(hass, zones=[])
+    await add(hass, entry, "map", form())
+    assert hass.states.get("binary_sensor.away_raining").state == "on"
 
 
 async def test_only_one_entry_and_unload(hass, radar):

@@ -4,11 +4,12 @@
   "categories": ["weather_alerts"],
   "codeowners": ["@peagha"],
   "config_flow": true,
+  "dependencies": ["zone"],
   "documentation": "https://github.com/peagha/rain_radar",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/peagha/rain_radar/issues",
   "requirements": ["numpy>=2.0"],
   "single_config_entry": true,
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

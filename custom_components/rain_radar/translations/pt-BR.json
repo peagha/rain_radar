@@ -5,14 +5,16 @@
     },
     "step": {
       "user": {
-        "title": "Local a acompanhar",
+        "title": "Onde você quer acompanhar a chuva?",
+        "description": "Você pode adicionar mais lugares depois, pelas suas zonas ou no mapa.",
         "data": {
-          "location": "Local",
-          "min_intensity": "Chuva mínima",
-          "name": "Nome"
+          "zone": "Zonas",
+          "radius": "Raio",
+          "min_intensity": "Chuva mínima"
         },
         "data_description": {
-          "location": "Conta a chuva em qualquer ponto dentro do círculo.",
+          "zone": "As suas zonas do Home Assistant. Remova as que você não quer acompanhar.",
+          "radius": "Conta a chuva até essa distância. O tamanho da própria zona não é usado.",
           "min_intensity": "Chuva mais fraca que isso conta como seco."
         }
       }
@@ -29,12 +31,42 @@
         "reconfigure": "Alterar local"
       },
       "step": {
-        "location": {
-          "title": "Local a acompanhar",
+        "user": {
+          "title": "O que você quer adicionar?",
+          "menu_options": {
+            "zone": "Uma das minhas zonas",
+            "map": "Um ponto no mapa"
+          }
+        },
+        "zone": {
+          "title": "Adicionar uma zona",
           "data": {
+            "zone": "Zona",
+            "radius": "Raio",
+            "min_intensity": "Chuva mínima"
+          },
+          "data_description": {
+            "radius": "Conta a chuva até essa distância. O tamanho da própria zona não é usado.",
+            "min_intensity": "Chuva mais fraca que isso conta como seco."
+          }
+        },
+        "zone_settings": {
+          "title": "Alterar as configurações",
+          "data": {
+            "radius": "Raio",
+            "min_intensity": "Chuva mínima"
+          },
+          "data_description": {
+            "radius": "Conta a chuva até essa distância. O tamanho da própria zona não é usado.",
+            "min_intensity": "Chuva mais fraca que isso conta como seco."
+          }
+        },
+        "map": {
+          "title": "Ponto no mapa",
+          "data": {
+            "name": "Nome",
             "location": "Local",
-            "min_intensity": "Chuva mínima",
-            "name": "Nome"
+            "min_intensity": "Chuva mínima"
           },
           "data_description": {
             "location": "Conta a chuva em qualquer ponto dentro do círculo.",
