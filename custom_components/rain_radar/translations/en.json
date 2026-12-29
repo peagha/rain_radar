@@ -1,0 +1,71 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Already set up. Add more locations from the integration's page."
+    },
+    "step": {
+      "user": {
+        "title": "Location to watch",
+        "data": {
+          "location": "Location",
+          "min_intensity": "Minimum rain",
+          "name": "Name"
+        },
+        "data_description": {
+          "location": "Rain anywhere inside the circle counts.",
+          "min_intensity": "Weaker rain than this counts as dry."
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "location": {
+      "abort": {
+        "reconfigure_successful": "The location was updated."
+      },
+      "entry_type": "Location",
+      "initiate_flow": {
+        "user": "Add location",
+        "reconfigure": "Change location"
+      },
+      "step": {
+        "location": {
+          "title": "Location to watch",
+          "data": {
+            "location": "Location",
+            "min_intensity": "Minimum rain",
+            "name": "Name"
+          },
+          "data_description": {
+            "location": "Rain anywhere inside the circle counts.",
+            "min_intensity": "Weaker rain than this counts as dry."
+          }
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "raining": {
+        "name": "Raining",
+        "state": {
+          "on": "Raining",
+          "off": "Dry"
+        }
+      }
+    },
+    "image": {
+      "radar": {
+        "name": "Radar"
+      }
+    },
+    "sensor": {
+      "intensity": {
+        "name": "Rain intensity"
+      },
+      "radar_time": {
+        "name": "Radar time"
+      }
+    }
+  }
+}

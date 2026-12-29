@@ -1,0 +1,13 @@
+{
+  "domain": "rain_radar",
+  "name": "Rain Radar",
+  "codeowners": ["@peagha"],
+  "config_flow": true,
+  "documentation": "https://github.com/peagha/rain_radar",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/peagha/rain_radar/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

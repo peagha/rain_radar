@@ -1,0 +1,71 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Já configurado. Adicione mais locais na página da integração."
+    },
+    "step": {
+      "user": {
+        "title": "Local a acompanhar",
+        "data": {
+          "location": "Local",
+          "min_intensity": "Chuva mínima",
+          "name": "Nome"
+        },
+        "data_description": {
+          "location": "Conta a chuva em qualquer ponto dentro do círculo.",
+          "min_intensity": "Chuva mais fraca que isso conta como seco."
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "location": {
+      "abort": {
+        "reconfigure_successful": "O local foi atualizado."
+      },
+      "entry_type": "Local",
+      "initiate_flow": {
+        "user": "Adicionar local",
+        "reconfigure": "Alterar local"
+      },
+      "step": {
+        "location": {
+          "title": "Local a acompanhar",
+          "data": {
+            "location": "Local",
+            "min_intensity": "Chuva mínima",
+            "name": "Nome"
+          },
+          "data_description": {
+            "location": "Conta a chuva em qualquer ponto dentro do círculo.",
+            "min_intensity": "Chuva mais fraca que isso conta como seco."
+          }
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "raining": {
+        "name": "Chovendo",
+        "state": {
+          "on": "Chovendo",
+          "off": "Seco"
+        }
+      }
+    },
+    "image": {
+      "radar": {
+        "name": "Radar"
+      }
+    },
+    "sensor": {
+      "intensity": {
+        "name": "Intensidade da chuva"
+      },
+      "radar_time": {
+        "name": "Horário do radar"
+      }
+    }
+  }
+}

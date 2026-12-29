@@ -1,0 +1,11 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "raining": {
+        "default": "mdi:weather-cloudy",
+        "state": { "on": "mdi:weather-pouring" }
+      }
+    },
+    "image": { "radar": { "default": "mdi:radar" } }
+  }
+}
