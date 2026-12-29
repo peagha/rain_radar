@@ -53,6 +53,7 @@ from .radar import (
     animate,
     crop,
     decode,
+    describe_movement,
     draw,
     intensity_at,
     look_around,
@@ -240,6 +241,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             raining = intensity >= spot.min_intensity
             maps = [(when, rain_map(image)) for when, image in frames]
             speed = movement(maps, spot.km_per_pixel)
+            forecast = f"forecast, {describe_movement(speed, spot.km_per_pixel)}"
             approaching, arrival, distance, direction = look_around(
                 spot, *maps[-1], speed, now
             )
@@ -270,7 +272,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                     speed,
                     base,
                     [
-                        (ahead, f"{clock(time + timedelta(minutes=ahead))} forecast")
+                        (ahead, f"{clock(time + timedelta(minutes=ahead))} {forecast}")
                         for ahead in range(
                             FORECAST_STEP, FORECAST_MINUTES + 1, FORECAST_STEP
                         )

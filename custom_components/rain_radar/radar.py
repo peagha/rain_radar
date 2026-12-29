@@ -240,6 +240,17 @@ def movement(
     return float(x), float(y)
 
 
+def describe_movement(speed: tuple[float, float] | None, km_per_pixel: float) -> str:
+    """Tell how the rain moves, so that a still forecast explains itself."""
+    if speed is None:
+        return "movement unclear"
+    kmh = math.hypot(*speed) * km_per_pixel * 60
+    if kmh < 5:
+        return "rain hardly moving"
+    bearing = math.degrees(math.atan2(speed[0], -speed[1]))
+    return f"rain moving {DIRECTIONS[round(bearing / 45) % 8]} at {kmh:.0f} km/h"
+
+
 def look_around(
     spot: Spot,
     time: datetime,
@@ -351,15 +362,16 @@ def animate(
     The labels of the forecast come with their minutes after the newest frame.
     """
     pictures = [paint(spot, radar, base, label) for label, radar in frames]
-    durations = [500] * len(frames)
+    # Time passes at the same pace in the radar and the forecast
+    durations = [300] * len(frames)
     if speed is not None:
         for minutes, label in forecast_labels:
             moved = (speed[0] * minutes, speed[1] * minutes)
             if (picture := paint(spot, wide, base, label, moved=moved)) is None:
                 break
             pictures.append(picture)
-            durations.append(250)
-    durations[-1] = 1500
+            durations.append(150)
+    durations[-1] = 1000
 
     # One palette for all, so that the map doesn't flicker
     width, height = pictures[0].size

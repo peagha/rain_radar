@@ -9,8 +9,13 @@ from PIL import Image
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.rain_radar.clouds import cloud_cover
 from custom_components.rain_radar.const import DOMAIN
-from custom_components.rain_radar.radar import UnknownColorError, rain_rate
+from custom_components.rain_radar.radar import (
+    UnknownColorError,
+    describe_movement,
+    rain_rate,
+)
 from homeassistant.components.image import async_get_image
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import ServiceValidationError
@@ -213,6 +218,7 @@ def sky(cloudy, rest=(0, 192, 0)):
         (sky(12), "40"),
         (sky(12, (0, 0, 255)), "40"),
         (sky(0), "0"),
+        (sky(0, (174, 174, 174)), "unavailable"),
         (sky(0, (0, 0, 0)), "unavailable"),  # outside what the satellite sees
     ],
 )
@@ -221,6 +227,28 @@ async def test_clouds(hass, radar, image, state):
     radar.serve((now, []), clouds=(now - timedelta(minutes=25), image))
     await setup(hass)
     assert hass.states.get("sensor.home_cloud_cover").state == state
+
+
+def test_clouds_with_smooth_edges_and_noise():
+    """The server smooths and compresses, which gives hundreds of colours."""
+    image = sky(12).resize((128, 128), Image.Resampling.BICUBIC)
+    output = io.BytesIO()
+    image.save(output, "JPEG", quality=70)
+    assert image.getcolors(256) is None or len(image.getcolors()) > 3
+    assert cloud_cover(output.getvalue()) == pytest.approx(40, abs=2)
+
+
+@pytest.mark.parametrize(
+    ("speed", "text"),
+    [
+        (None, "movement unclear"),
+        ((0.03, 0.02), "rain hardly moving"),
+        ((0.5, 0), "rain moving E at 30 km/h"),
+        ((0, 0.5), "rain moving S at 30 km/h"),
+    ],
+)
+def test_describe_movement(speed, text):
+    assert describe_movement(speed, 1) == text
 
 
 async def test_old_clouds_are_unavailable(hass, radar):
