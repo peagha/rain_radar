@@ -61,7 +61,7 @@ class FakeRadar:
         self.mock.get(CLOUDS_URL, content=png(image))
 
     def serve_rainbow(self, time, *steps) -> None:
-        """Serve a forecast: the rain now, and in 20, 40 and 60 minutes."""
+        """Serve a forecast: the rain now, and every 10 minutes after that."""
         snapshot = int(time.timestamp())
         self.mock.get(SNAPSHOT_URL, json={"snapshot": snapshot})
         for number, rain in enumerate(steps):
@@ -75,7 +75,7 @@ class FakeRadar:
                 tile.putpixel((x % TILE, y % TILE), (45 + 32, 0, 0, 255))
             url = (
                 f"https://api.rainbow.ai/tiles/v1/precip-global/{snapshot}"
-                f"/{number * 1200}/7/{{}}/{{}}?color=dbz_u8"
+                f"/{number * 600}/7/{{}}/{{}}?color=dbz_u8"
             )
             for tile, image in pixels.items():
                 self.mock.get(url.format(*tile), content=png(image))

@@ -79,6 +79,7 @@ HEADERS = {
     "User-Agent": "HomeAssistant-RainRadar (+https://github.com/peagha/rain_radar)"
 }
 TIMEOUT = aiohttp.ClientTimeout(total=20)
+MIN_STEPS = 2  # with fewer, a forecast says too little about the next hour
 
 type RainRadarConfigEntry = ConfigEntry[RainRadarCoordinator]
 
@@ -143,6 +144,8 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self._coverage_url: str | None = None
         self._coverage_day: date | None = None
         self._seen: tuple[object, ...] | None = None
+        self._foreseen: tuple[int, int] | None = None
+        self._rainy: list[Spot] = []
         key = entry.options.get(CONF_RAINBOW_KEY)
         self.rainbow = Rainbow(hass, key) if key else None
         # About the last update, for the refresh action
@@ -182,7 +185,16 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             len(self._coverage),
             *((frame.time, len(frame.tiles)) for frame in self._newest_first()),
         )
-        if seen == self._seen and self.data is not None:
+        if self.rainbow and seen != self._seen:
+            self._rainy = await self.hass.async_add_executor_job(self._with_rain_nearby)
+        outlook = None
+        if self.rainbow and self._rainy:
+            # Asking if there is a new forecast is free
+            outlook = await self.rainbow.async_update(self._rainy)
+            if self.rainbow.problem:
+                self.problems.append(self.rainbow.problem)
+        foreseen = (outlook.snapshot, outlook.size) if outlook else None
+        if (seen, foreseen) == (self._seen, self._foreseen) and self.data is not None:
             return {
                 key: replace(
                     reading, arrival=reading.arrival and max(reading.arrival, now)
@@ -190,15 +202,8 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 for key, reading in self.data.items()
                 if reading.time >= now - MAX_AGE
             }
-        outlook = None
-        if self.rainbow and (
-            rainy := await self.hass.async_add_executor_job(self._with_rain_nearby)
-        ):
-            outlook = await self.rainbow.async_update(rainy)
-            if self.rainbow.problem:
-                self.problems.append(self.rainbow.problem)
         readings = await self.hass.async_add_executor_job(self._read_all, now, outlook)
-        self._seen = seen
+        self._seen, self._foreseen = seen, foreseen
         return readings
 
     async def async_refresh_all(self) -> None:
@@ -345,14 +350,14 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             Scene(f"{clock(frame.time)} radar", image, 300) for frame, image in frames
         ]
         credit = "RainViewer"
-        ahead = self._rainbow_at(spot, maps[-1][1], outlook) if outlook else None
+        ahead = self._rainbow_at(spot, *maps[-1], outlook) if outlook else None
         if ahead:
             steps = [(when, rain_map(image)) for when, image in ahead]
             arrival = first_rain(spot, [maps[-1], *steps], now)
             approaching = arrival is not None
             credit += " · forecast © Rainbow Weather"
             scenes += [
-                Scene(forecast_label(when, time, RAINBOW), image, 600, forecast=True)
+                Scene(forecast_label(when, time, RAINBOW), image, 300, forecast=True)
                 for when, image in ahead
             ]
         elif speed is not None:
@@ -383,17 +388,22 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         )
 
     def _rainbow_at(
-        self, spot: Spot, radar: np.ndarray, outlook: Outlook
+        self, spot: Spot, time: datetime, radar: np.ndarray, outlook: Outlook
     ) -> list[tuple[datetime, Image.Image]] | None:
-        """Return the steps of the forecast, or None when it can't be used here."""
-        try:
-            now, *ahead = (
-                (outlook.time(step), crop(spot, RADAR_ZOOM, tiles, VIEW))
-                for step, tiles in outlook.steps.items()
-            )
-        except KeyError:
+        """Return the forecast after this radar frame, or None if it can't be used."""
+        steps = []
+        for step, tiles in outlook.steps.items():
+            try:
+                image = crop(spot, RADAR_ZOOM, tiles, VIEW)
+            except KeyError:
+                continue
+            steps.append((outlook.time(step), image))
+        ahead = [step for step in steps if step[0] > time]
+        if len(ahead) < MIN_STEPS:
             return None
-        if not sees_the_same(spot, radar, rain_map(now[1])):
+        # Rainbow can be a bit behind the radar, so compare the same moment
+        _, same = min(steps, key=lambda step: abs(step[0] - time))
+        if not sees_the_same(spot, radar, rain_map(same)):
             self.problems.append("Rainbow misses rain that the radar shows")
             return None
         return ahead

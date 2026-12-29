@@ -41,7 +41,7 @@ To stop watching a zone, delete its location from the integration. The zone itse
 
 **Rainbow Weather (recommended).** A radar forecast by [Rainbow Weather](https://rainbow.ai). Create a free key at [developer.rainbow.ai](https://developer.rainbow.ai), then open the integration in **Settings > Devices & services**, choose the gear, and enter it there.
 
-- It is only asked when the radar shows rain within about 70 km, and at most 250 times a day. The free plan has 10,000 requests a month.
+- It is only asked when the radar shows rain within about 70 km, and at most 250 times a day. After 125, it asks for steps of 20 minutes instead of 10. The free plan has 10,000 requests a month.
 - When it misses most of the rain that the radar shows, it is not used, since its forecast would be about the wrong rain.
 - It is best at where and when. How hard it will rain is less certain.
 

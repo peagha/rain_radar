@@ -1,6 +1,7 @@
 """The radar forecast of Rainbow Weather (https://rainbow.ai). Optional, needs a key."""
 
 import asyncio
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -26,7 +27,9 @@ TILE_URL = (
 )
 TIMEOUT = aiohttp.ClientTimeout(total=20)
 # Minutes ahead. The first one is Rainbow's own view of now, to compare with the radar.
-STEPS = (0, 20, 40, 60)
+STEPS = (0, 10, 20, 30, 40, 50, 60)
+MAX_TRIES = 2  # for each tile, since every try counts as a request
+MAX_AGE = timedelta(minutes=30)
 
 
 class InvalidKeyError(Exception):
@@ -58,6 +61,13 @@ class Outlook:
         default_factory=lambda: {step: {} for step in STEPS}
     )
 
+    tries: Counter[tuple[int, Tile]] = field(default_factory=Counter)
+
+    @property
+    def size(self) -> int:
+        """Return how many tiles there are."""
+        return sum(len(tiles) for tiles in self.steps.values())
+
     def time(self, step: int) -> datetime:
         """Return the moment that a step is about."""
         return dt_util.utc_from_timestamp(self.snapshot) + timedelta(minutes=step)
@@ -78,54 +88,69 @@ class Rainbow:
         self.problem: str | None = None
 
     async def async_update(self, spots: list[Spot]) -> Outlook | None:
-        """Return the newest forecast around these places, or None if there is none."""
+        """Return the newest forecast around these places, or None if there is none.
+
+        When Rainbow fails, the forecast from before is used until it is too old.
+        """
+        await self._async_get_newest(spots)
+        if self.outlook and self.outlook.time(0) >= dt_util.utcnow() - MAX_AGE:
+            return self.outlook
+        return None
+
+    async def _async_get_newest(self, spots: list[Spot]) -> None:
         self.problem = None
         try:
             snapshot = await async_get_snapshot(self._session, self._key)
         except InvalidKeyError:
             self.problem = "Rainbow does not accept the key"
             _LOGGER.warning("%s. Change it in the options of Rain Radar", self.problem)
-            return None
+            return
         except (aiohttp.ClientError, TimeoutError) as err:
             reason = getattr(err, "status", None) or type(err).__name__
             self.problem = f"Rainbow did not answer: {reason}"
-            return None
+            return
         except (KeyError, TypeError, ValueError):
             self.problem = "Unexpected answer from Rainbow"
-            return None
+            return
 
-        if self.outlook is None or self.outlook.snapshot != snapshot:
-            self.outlook = Outlook(snapshot)
+        newest = self.outlook
+        if newest is None or newest.snapshot != snapshot:
+            newest = Outlook(snapshot)
+        # Every other step will do when a lot was used already
+        await self._async_load_count()
+        used_a_lot = self.requests_today >= RAINBOW_DAILY_REQUESTS / 2
         needed = set().union(*(spot.tiles(RADAR_ZOOM, VIEW) for spot in spots))
         missing = [
             (step, tile)
-            for step, tiles in self.outlook.steps.items()
-            for tile in sorted(needed - tiles.keys())
+            for step in (STEPS[::2] if used_a_lot else STEPS)
+            for tile in sorted(needed - newest.steps[step].keys())
+            if newest.tries[step, tile] < MAX_TRIES
         ]
-        if not await self._async_count(len(missing)):
+        if self.requests_today + len(missing) > RAINBOW_DAILY_REQUESTS:
             self.problem = "Today's Rainbow requests are used up"
-            return None
-        await asyncio.gather(*(self._async_fetch(*item) for item in missing))
-        return self.outlook
+            return
+        if missing:
+            await self._async_add_count(len(missing))
+            newest.tries.update(missing)
+            await asyncio.gather(
+                *(self._async_fetch(newest, *item) for item in missing)
+            )
+        self.outlook = newest
 
-    async def _async_count(self, requests: int) -> bool:
-        """Add to today's requests, unless that would be too many."""
+    async def _async_load_count(self) -> None:
+        """Get the number of requests of today, also after a restart."""
         if self._day is None and (stored := await self._store.async_load()):
             self._day, self.requests_today = str(stored["day"]), int(stored["requests"])
         if self._day != (today := dt_util.now().date().isoformat()):
             self._day, self.requests_today = today, 0
-        if self.requests_today + requests > RAINBOW_DAILY_REQUESTS:
-            return False
-        if requests:
-            self.requests_today += requests
-            await self._store.async_save(
-                {"day": today, "requests": self.requests_today}
-            )
-        return True
 
-    async def _async_fetch(self, step: int, tile: Tile) -> None:
-        assert self.outlook is not None
-        outlook = self.outlook
+    async def _async_add_count(self, requests: int) -> None:
+        self.requests_today += requests
+        await self._store.async_save(
+            {"day": str(self._day), "requests": self.requests_today}
+        )
+
+    async def _async_fetch(self, outlook: Outlook, step: int, tile: Tile) -> None:
         url = TILE_URL.format(
             snapshot=outlook.snapshot,
             seconds=step * 60,
