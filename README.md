@@ -54,7 +54,7 @@ It shows **unknown** when there is rain nearby but its movement isn't clear. The
 
 ## Requests
 
-The radar is checked every 5 minutes. Locations that are close together share the same downloads, so a whole city usually needs one to four images every 10 minutes. The integration never downloads more than 40 radar images per update, well under RainViewer's limit of 100 requests a minute. Anything over that waits for the next update.
+The radar is checked every 2 minutes, with one small request. There is a new frame every 10 minutes. Locations that are close together share the same downloads, so a whole city usually needs one to four images every 10 minutes. The integration never downloads more than 40 radar images per update, well under RainViewer's limit of 100 requests a minute. Anything over that waits for the next update.
 
 The satellite is checked every 10 minutes, with one small image per location when there is a new one.
 

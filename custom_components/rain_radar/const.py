@@ -10,8 +10,10 @@ CONF_MIN_INTENSITY = "min_intensity"
 DEFAULT_RADIUS_M = 2000
 DEFAULT_MIN_INTENSITY = 0.5  # mm/h
 
-UPDATE_INTERVAL = timedelta(minutes=5)
-# Frames come every 10 minutes and arrive late. Older than this is not "now".
+# Frames come every 10 minutes. Checking often shows a new one soon, and is one
+# small request when there is none.
+UPDATE_INTERVAL = timedelta(minutes=2)
+# A frame that is older than this is not "now"
 MAX_AGE = timedelta(minutes=40)
 
 FRAMES = 4  # the newest one, and three older ones to see where the rain is going

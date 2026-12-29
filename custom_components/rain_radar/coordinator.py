@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import logging
 import math
@@ -123,6 +123,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self.clouds = CloudCoordinator(hass, entry, self.spots)
         self._frames: dict[str, Frame] = {}
         self._map: dict[Tile, Image.Image] = {}
+        self._seen: tuple[object, ...] | None = None
         # About the last update, for the refresh action
         self.requests = 0
         self.problems: list[str] = []
@@ -147,7 +148,23 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             + [(frames[0].url, RADAR_ZOOM, frames[0].tiles, WIDE_VIEW)]
         )
         await self._async_download([(MAP_URL, MAP_ZOOM, self._map, PICTURE)])
-        return await self.hass.async_add_executor_job(self._read_all, dt_util.utcnow())
+        now = dt_util.utcnow()
+        # Drawing takes a while, so only when there is something new
+        seen = (
+            len(self._map),
+            *((frame.time, len(frame.tiles)) for frame in self._newest_first()),
+        )
+        if seen == self._seen and self.data is not None:
+            return {
+                key: replace(
+                    reading, arrival=reading.arrival and max(reading.arrival, now)
+                )
+                for key, reading in self.data.items()
+                if reading.time >= now - MAX_AGE
+            }
+        readings = await self.hass.async_add_executor_job(self._read_all, now)
+        self._seen = seen
+        return readings
 
     @property
     def frame_times(self) -> list[datetime]:

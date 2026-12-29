@@ -270,6 +270,21 @@ async def test_clouds_are_read_once_per_image(hass, radar, freezer, aioclient_mo
     assert hass.states.get("sensor.home_cloud_cover").state == "100"
 
 
+async def test_new_frame_shows_within_minutes(hass, radar, freezer):
+    now = dt_util.utcnow()
+    radar.serve((now, []))
+    entry = await setup(hass)
+    before = next(iter(entry.runtime_data.data.values()))
+
+    await later(hass, freezer, minutes=3)
+    unchanged = next(iter(entry.runtime_data.data.values()))
+    assert unchanged.animation is before.animation  # not drawn again
+
+    radar.serve((now, []), (now + timedelta(minutes=5), [(*HOME, HEAVY)]))
+    await later(hass, freezer, minutes=3)
+    assert hass.states.get(RAINING).state == "on"
+
+
 async def frames_of(hass):
     """Return how many frames the animation has, and its last one."""
     image = await async_get_image(hass, "image.home_radar_forecast")
