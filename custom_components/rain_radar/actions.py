@@ -114,6 +114,7 @@ def _location(coordinator: RainRadarCoordinator, key: str) -> dict[str, Any]:
             "nearest_rain_direction": reading.direction,
             "rain_speed_km_h": reading.speed_kmh,
             "forecast_from": reading.forecast_from,
+            "ignored_echoes": reading.ignored_pixels,
         },
         "clouds": clouds
         and {"time": _when(clouds.time), "cover_percent": clouds.cover},

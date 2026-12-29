@@ -755,3 +755,79 @@ def test_weak_echoes_are_hidden():
     hidden = hide_weak(image, 1)
     assert hidden.getpixel((0, 0))[3] == 0
     assert hidden.getpixel((1, 0)) == HEAVY
+
+
+def hill(east_km, north_km):
+    """Return an echo that is always the same."""
+    return [
+        (HOME[0] + (north_km + dy) / 111.2, HOME[1] + (east_km + dx) / 101.9, LIGHT)
+        for dx in range(-3, 4)
+        for dy in range(-3, 4)
+    ]
+
+
+async def test_hill_is_not_rain(hass, radar):
+    now = dt_util.utcnow()
+    frames = [(now - timedelta(minutes=10 * i), hill(0, 0)) for i in (3, 2, 1, 0)]
+    radar.serve(*frames)
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "off"
+    assert hass.states.get("sensor.home_nearest_rain").state == "unknown"
+    image = await async_get_image(hass, "image.home_radar")
+    with Image.open(io.BytesIO(image.content)) as picture:
+        red, green, blue = picture.convert("RGB").getpixel((256, 256))
+    assert max(red, green, blue) - min(red, green, blue) < 40  # no colour
+    assert (await refresh(hass))["locations"][0]["radar"]["ignored_echoes"] > 0
+
+
+async def test_new_rain_is_not_a_hill(hass, radar):
+    """It takes half an hour to tell. Until then it counts as rain."""
+    now = dt_util.utcnow()
+    radar.serve(*((now - timedelta(minutes=10 * i), hill(0, 0)) for i in (1, 0)))
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "on"
+
+
+async def test_rain_over_a_hill_counts(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve(
+        *((now - timedelta(minutes=10 * i), hill(0, 0)) for i in (3, 2, 1)),
+        (now, [*hill(0, 0), *blob(0, 0)]),
+    )
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "on"
+
+
+async def test_hill_does_not_hold_back_the_rain(hass, radar):
+    """The hill is larger than the rain, and would make it seem to stand still."""
+    now = dt_util.utcnow()
+    hills = [*hill(-30, 0), *hill(-30, 20), *hill(-20, 30), *hill(-30, -20)]
+    radar.serve(
+        *((time, [*rain, *hills]) for time, rain in moving(now, 48, 42, 36, 30))
+    )
+    await setup(hass)
+    assert hass.states.get("binary_sensor.home_rain_approaching").state == "on"
+
+
+async def test_hill_does_not_rule_out_rainbow(hass, radar):
+    """Rainbow filters hills out, which is not the same as missing rain."""
+    now = dt_util.utcnow()
+    hills = [*hill(-20, 0), *hill(-20, 20), *hill(0, 20)]
+    radar.serve(
+        *((now - timedelta(minutes=10 * i), hills) for i in (3, 2, 1, 0)),
+        rainbow=(now, *[[]] * 7),
+    )
+    await with_rainbow(hass)
+    approaching = hass.states.get("binary_sensor.home_rain_approaching")
+    assert approaching.state == "off"
+    assert approaching.attributes["source"] == "Rainbow"
+    assert (await refresh(hass))["radar"]["problems"] == []
+
+
+async def test_reason_against_rainbow_stays_visible(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[[]] * 7))
+    await with_rainbow(hass)
+    for _ in range(2):
+        problems = (await refresh(hass))["radar"]["problems"]
+        assert problems == ["Rainbow misses rain that the radar shows"]

@@ -51,6 +51,7 @@ To stop watching a zone, delete its location from the integration. The zone itse
 
 - Radar frames come every 10 minutes and arrive some minutes late, so a sudden storm can get there first.
 - Radar sees rain in the air. Some of it may never reach the ground, and very light rain can be missed.
+- Hills and buildings can echo like rain. Echoes that keep the same strength in the same place for half an hour are ignored, also in the pictures. Echoes that flicker can get through.
 - The nearest rain is looked for up to about 70 km in each direction, less far from the equator.
 - Places that no radar reaches are shown as **unavailable**.
 - Clouds are only available where Meteosat can see: Europe, Africa, the Atlantic and most of South America. Its image is 20 to 40 minutes old, and high clouds can appear some kilometers from where they are.

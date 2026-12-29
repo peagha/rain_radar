@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import io
-from itertools import pairwise
+import itertools
 import math
 
 import numpy as np
@@ -23,6 +23,13 @@ WIDE_VIEW = 256  # where rain can come from within the hour
 MAX_DBZ = 55  # stronger echoes are mostly hail and would exaggerate the rain
 
 SKY_KM = 15  # clouds within this distance count as overhead
+
+# Hills and buildings echo too. Unlike rain, they keep the same strength in the same
+# place. On recorded rain this is true for almost no pixel.
+FIXED_MINUTES = 25
+FIXED_DB = 3
+FIXED_MIN_PIXELS = 5
+FIXED_SHARE = 0.3  # with this much of a patch fixed, its flickering edges are too
 
 MAX_SPEED_KMH = 120
 MAX_DISAGREEMENT_KMH = 25
@@ -61,7 +68,8 @@ RAIN_OPACITY = 0.72
 # The forecast of Rainbow starts from its own view of the rain now. Where that misses
 # most of the rain on the radar, the forecast is about the wrong rain.
 MATCH_RINGS_KM = (10, 50)
-MATCH_MIN_SHARE = 0.005  # below this it is one small shower, or noise
+MATCH_MIN_SHARE = 0.01  # below this it is one small shower, or noise
+MATCH_MIN_PIXELS = 20
 MATCH_SEEN = 1 / 3
 
 
@@ -137,6 +145,7 @@ class Reading:
     direction: str | None
     speed_kmh: int | None  # how fast the rain moves, None when it can't be told
     forecast_from: str  # RAINBOW or ESTIMATE
+    ignored_pixels: int  # that echo, but never change
     picture: bytes
     animation: bytes
 
@@ -190,7 +199,9 @@ def crop(
     return image
 
 
-def intensity_at(spot: Spot, radar: Image.Image) -> float:
+def intensity_at(
+    spot: Spot, radar: Image.Image, ignored: np.ndarray | None = None
+) -> float:
     """Strongest rain, in mm/h, inside the circle around a location."""
     left, top, width = spot.view(RADAR_ZOOM, VIEW)
     x, y = spot.pixel(RADAR_ZOOM)
@@ -199,7 +210,9 @@ def intensity_at(spot: Spot, radar: Image.Image) -> float:
     home = (int(x), int(y))
     span = range(width)
     return max(
-        rain_rate(radar.getpixel((px, py)))
+        0.0
+        if ignored is not None and ignored[py, px]
+        else rain_rate(radar.getpixel((px, py)))
         for px in span
         if abs(px + 0.5 - x) <= reach + 1
         for py in span
@@ -252,9 +265,12 @@ def sees_the_same(spot: Spot, radar: np.ndarray, other: np.ndarray) -> bool:
     away = distances_km(spot)
     for ring in MATCH_RINGS_KM:
         near = away <= ring
-        share = (radar[near] >= spot.min_intensity).mean()
+        rain = radar[near] >= spot.min_intensity
+        share = rain.mean()
         seen = (other[near] >= spot.min_intensity).mean()
-        if share >= MATCH_MIN_SHARE and seen < share * MATCH_SEEN:
+        if share < MATCH_MIN_SHARE or rain.sum() < MATCH_MIN_PIXELS:
+            continue
+        if seen < share * MATCH_SEEN:
             return False
     return True
 
@@ -278,6 +294,63 @@ def first_rain(
             return max(time, now) if time <= last else None
         before = (time, strongest)
     return None
+
+
+def fixed_echoes(
+    frames: list[tuple[datetime, np.ndarray]], minimum: float
+) -> np.ndarray:
+    """Mark the pixels that show rain, but behave like a hill or a building."""
+    rain = np.stack([image for _, image in frames])
+    minutes = (frames[-1][0] - frames[0][0]).total_seconds() / 60
+    if len(frames) < 3 or minutes < FIXED_MINUTES:
+        return np.zeros(rain.shape[1:], bool)
+    # The same step in dB is the same factor in mm/h
+    factor = 10 ** (FIXED_DB / 10 / 1.6) + 1e-6
+    low, high = rain.min(axis=0), rain.max(axis=0)
+    fixed = (low >= minimum) & (high <= low * factor)
+    if fixed.sum() < FIXED_MIN_PIXELS:
+        return np.zeros_like(fixed)
+    return fixed | whole_patches(rain[-1] >= minimum, fixed)
+
+
+def whole_patches(wet: np.ndarray, fixed: np.ndarray) -> np.ndarray:
+    """Mark the patches of rain that are fixed for a good part."""
+    marked = np.zeros_like(wet)
+    todo = {(int(y), int(x)) for y, x in zip(*np.nonzero(wet), strict=True)}
+    for start in zip(*np.nonzero(wet & fixed), strict=True):
+        if (start := (int(start[0]), int(start[1]))) not in todo:
+            continue
+        todo.remove(start)
+        patch, waiting = [], [start]
+        while waiting:
+            y, x = waiting.pop()
+            patch.append((y, x))
+            for near in itertools.product(range(y - 1, y + 2), range(x - 1, x + 2)):
+                if near in todo:
+                    todo.remove(near)
+                    waiting.append(near)
+        places = tuple(zip(*patch, strict=True))
+        if fixed[places].mean() >= FIXED_SHARE:
+            marked[places] = True
+    return marked
+
+
+def without(radar: Image.Image, mask: np.ndarray) -> Image.Image:
+    """Empty the marked pixels. The picture can be wider than the mask."""
+    pixels = np.array(radar)
+    edge = (pixels.shape[0] - mask.shape[0]) // 2
+    pixels[edge : edge + mask.shape[0], edge : edge + mask.shape[1]][mask] = 0
+    return Image.fromarray(pixels, "RGBA")
+
+
+def with_neighbours(mask: np.ndarray) -> np.ndarray:
+    """Add the pixels next to the marked ones."""
+    padded = np.pad(mask, 1)
+    height, width = mask.shape
+    return np.any(
+        [padded[y : y + height, x : x + width] for y in range(3) for x in range(3)],
+        axis=0,
+    )
 
 
 def shift_between(
@@ -323,7 +396,7 @@ def movement(
 ) -> tuple[float, float] | None:
     """Return the speed of the rain in pixels per minute, or None if unclear."""
     speeds = []
-    for (time_a, older), (time_b, newer) in pairwise(frames):
+    for (time_a, older), (time_b, newer) in itertools.pairwise(frames):
         minutes = (time_b - time_a).total_seconds() / 60
         if not 0 < minutes <= 25:
             continue

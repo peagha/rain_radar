@@ -62,12 +62,15 @@ from .radar import (
     describe_movement,
     draw,
     first_rain,
+    fixed_echoes,
     intensity_at,
     look_around,
     movement,
     rain_map,
     sees_the_same,
     wet_pixels,
+    with_neighbours,
+    without,
 )
 from .rainbow import Outlook, Rainbow
 
@@ -151,6 +154,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         # About the last update, for the refresh action
         self.requests = 0
         self.problems: list[str] = []
+        self._notes: list[str] = []  # from the last time that something was new
 
     @override
     async def _async_update_data(self) -> dict[str, Reading]:
@@ -195,6 +199,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 self.problems.append(self.rainbow.problem)
         foreseen = (outlook.snapshot, outlook.size) if outlook else None
         if (seen, foreseen) == (self._seen, self._foreseen) and self.data is not None:
+            self.problems += self._notes
             return {
                 key: replace(
                     reading, arrival=reading.arrival and max(reading.arrival, now)
@@ -202,7 +207,10 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 for key, reading in self.data.items()
                 if reading.time >= now - MAX_AGE
             }
+        self._notes = []
         readings = await self.hass.async_add_executor_job(self._read_all, now, outlook)
+        self._notes = list(dict.fromkeys(self._notes))  # once, not for every location
+        self.problems += self._notes
         self._seen, self._foreseen = seen, foreseen
         return readings
 
@@ -334,9 +342,15 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         """Read and draw one location."""
         newest, radar = frames[-1]
         time = newest.time
-        intensity = intensity_at(spot, radar)
-        raining = intensity >= spot.min_intensity
         maps = [(frame.time, rain_map(image)) for frame, image in frames]
+        fixed = fixed_echoes(maps, spot.min_intensity)
+        intensity = intensity_at(spot, radar, fixed)
+        raining = intensity >= spot.min_intensity
+        # They would hold back the measured movement, and Rainbow leaves them out
+        around = with_neighbours(fixed)
+        maps = [(when, np.where(around, 0, rain)) for when, rain in maps]
+        frames = [(frame, without(image, around)) for frame, image in frames]
+        radar = frames[-1][1]
         speed = movement(maps, spot.km_per_pixel)
         approaching, arrival, distance, direction = look_around(
             spot, *maps[-1], speed, now
@@ -362,6 +376,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             ]
         elif speed is not None:
             wide = crop(spot, RADAR_ZOOM, newest.tiles, WIDE_VIEW, allow_gaps=True)
+            wide = without(wide, around)
             how = f"{ESTIMATE}, {describe_movement(speed, spot.km_per_pixel)}"
             for minutes in range(FORECAST_STEP, FORECAST_MINUTES + 1, FORECAST_STEP):
                 when = time + timedelta(minutes=minutes)
@@ -383,6 +398,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
                 else round(math.hypot(*speed) * spot.km_per_pixel * 60)
             ),
             forecast_from=RAINBOW if ahead else ESTIMATE,
+            ignored_pixels=int(fixed.sum()),
             picture=draw(spot, radar, base, f"{dt_util.as_local(time):%d/%m %H:%M}"),
             animation=animate(spot, scenes, base, credit),
         )
@@ -404,7 +420,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         # Rainbow can be a bit behind the radar, so compare the same moment
         _, same = min(steps, key=lambda step: abs(step[0] - time))
         if not sees_the_same(spot, radar, rain_map(same)):
-            self.problems.append("Rainbow misses rain that the radar shows")
+            self._notes.append("Rainbow misses rain that the radar shows")
             return None
         return ahead
 
