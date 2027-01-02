@@ -65,13 +65,6 @@ LEGEND = (
 LEGEND_HEIGHT = 48
 RAIN_OPACITY = 0.72
 
-# The forecast of Rainbow starts from its own view of the rain now. Where that misses
-# most of the rain on the radar, the forecast is about the wrong rain.
-MATCH_RINGS_KM = (10, 50)
-MATCH_MIN_SHARE = 0.01  # below this it is one small shower, or noise
-MATCH_MIN_PIXELS = 20
-MATCH_SEEN = 1 / 3
-
 
 class UnknownColorError(Exception):
     """The radar picture has a colour that is not in the table."""
@@ -248,31 +241,6 @@ def hide_weak(radar: Image.Image, minimum: float) -> Image.Image:
     pixels = np.array(radar)
     pixels[rain_map(radar) < minimum] = 0
     return Image.fromarray(pixels, "RGBA")
-
-
-def distances_km(spot: Spot, across: int = VIEW) -> np.ndarray:
-    """Return how far each radar pixel is from the location."""
-    left, top, width = spot.view(RADAR_ZOOM, across)
-    x, y = spot.pixel(RADAR_ZOOM)
-    steps = np.arange(width) + 0.5
-    return np.hypot(steps[None, :] - (x - left), steps[:, None] - (y - top)) * (
-        spot.km_per_pixel
-    )
-
-
-def sees_the_same(spot: Spot, radar: np.ndarray, other: np.ndarray) -> bool:
-    """Tell if another view of the rain now has most of what the radar shows."""
-    away = distances_km(spot)
-    for ring in MATCH_RINGS_KM:
-        near = away <= ring
-        rain = radar[near] >= spot.min_intensity
-        share = rain.mean()
-        seen = (other[near] >= spot.min_intensity).mean()
-        if share < MATCH_MIN_SHARE or rain.sum() < MATCH_MIN_PIXELS:
-            continue
-        if seen < share * MATCH_SEEN:
-            return False
-    return True
 
 
 def fixed_echoes(

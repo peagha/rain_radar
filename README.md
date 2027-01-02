@@ -44,7 +44,7 @@ To stop watching a zone, delete its location from the integration. The zone itse
 - "Rain expected at" looks four hours ahead. "Rain approaching" turns on when that is within an hour.
 - It is about the place itself, not the whole radius.
 - When Rainbow fails, the last forecast is used for up to two hours. After that they are **unknown**. The estimate below is never used in its place.
-- The animation shows Rainbow's maps of the next hour. When there are none, it only shows the radar. That also happens when the maps miss most of the rain that the radar shows.
+- The animation shows Rainbow's maps of the next hour. When there are none, it only shows the radar. Echoes on the radar that Rainbow does not take for rain disappear when its maps start.
 - It is best at where and when. How hard it will rain is less certain.
 
 **Estimate.** Without a key, the last 30 minutes of radar are moved along in a straight line, for one hour. This can't see rain that forms on the spot, or that fades on its way. Replayed on recorded radar from four Australian cities, about 2 out of 3 warnings came true within an hour, and it caught a little over half of all arrivals. That is a small sample, so expect different numbers where you live. It shows **unknown** when there is rain nearby but its movement isn't clear.

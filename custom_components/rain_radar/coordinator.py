@@ -71,7 +71,6 @@ from .radar import (
     look_around,
     movement,
     rain_map,
-    sees_the_same,
     with_neighbours,
     without,
 )
@@ -129,7 +128,6 @@ class Look:
     distance_km: float | None
     direction: str | None
     speed: tuple[float, float] | None
-    rain: np.ndarray  # of the newest frame
     ignored: np.ndarray
     ignored_pixels: int
 
@@ -190,7 +188,6 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         # About the last update, for the refresh action
         self.requests = 0
         self.problems: list[str] = []
-        self._notes: list[str] = []  # from the last time that something was new
 
     @override
     async def _async_setup(self) -> None:
@@ -263,10 +260,8 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         if (seen, foreseen) == (self._seen, self._foreseen) and self.data is not None:
             readings = self.data
         else:
-            self._notes = []
             readings = await self.hass.async_add_executor_job(self._read_all, outlook)
             self._seen, self._foreseen = seen, foreseen
-        self.problems += dict.fromkeys(self._notes)  # once, not for every location
         return {
             key: self._with_forecast(key, reading, now)
             for key, reading in readings.items()
@@ -485,7 +480,6 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             distance_km=distance,
             direction=direction,
             speed=speed,
-            rain=cleaned_maps[-1][1],
             ignored=false,
             ignored_pixels=int(ignored.sum()),
         )
@@ -511,7 +505,7 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             for frame, image in look.frames
         ]
         credit = "RainViewer"
-        if outlook and (ahead := self._maps_at(spot, look, outlook)):
+        if outlook and (ahead := self._maps_at(spot, time, outlook)):
             credit += " · forecast © Rainbow Weather"
             scenes += [
                 Scene(forecast_label(when, time, RAINBOW), image, 300, forecast=True)
@@ -547,28 +541,22 @@ class RainRadarCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         )
 
     def _maps_at(
-        self, spot: Spot, look: Look, outlook: Outlook
+        self, spot: Spot, time: datetime, outlook: Outlook
     ) -> list[tuple[datetime, Image.Image]] | None:
-        """Return the maps after this radar frame, or None if they can't be used."""
-        time = look.time
-        steps = []
+        """Return the maps after this radar frame, or None when there are too few.
+
+        They can lack echoes that the radar shows. Rainbow leaves out what it does not
+        take for rain, and it also decides if rain is approaching.
+        """
+        ahead = []
         for step, tiles in outlook.steps.items():
+            if (when := outlook.time(step)) <= time:
+                continue
             try:
-                image = crop(spot, RADAR_ZOOM, tiles, VIEW)
+                ahead.append((when, crop(spot, RADAR_ZOOM, tiles, VIEW)))
             except KeyError:
                 continue
-            steps.append((outlook.time(step), image))
-        ahead = [step for step in steps if step[0] > time]
-        if len(ahead) < MIN_STEPS:
-            return None
-        # Rainbow can be a bit behind the radar, so compare the same moment
-        _, same = min(steps, key=lambda step: abs(step[0] - time))
-        if not sees_the_same(spot, look.rain, rain_map(same)):
-            self._notes.append(
-                "Rainbow's maps miss rain that the radar shows, so they are not drawn"
-            )
-            return None
-        return ahead
+        return ahead if len(ahead) >= MIN_STEPS else None
 
 
 class CloudCoordinator(DataUpdateCoordinator[dict[str, Clouds]]):

@@ -845,16 +845,16 @@ async def test_key_that_stops_working(hass, radar, aioclient_mock, caplog, freez
     assert "-46.6" not in caplog.text
 
 
-async def test_maps_that_miss_the_rain_are_not_drawn(hass, radar):
-    """What Rainbow says about the place still counts."""
+async def test_maps_without_the_echoes_of_the_radar(hass, radar):
+    """Rainbow decides what is rain, so its maps are drawn for every location."""
     now = dt_util.utcnow()
-    radar.serve(
-        *moving(now, 30, 25, 20, 15), rainbow=(now, *[[]] * 7), nowcast=(now, (30, 50))
-    )
+    radar.serve(*moving(now, 30, 25, 20, 15), rainbow=(now, *[[]] * 7), nowcast=(now,))
     await with_rainbow(hass)
-    assert hass.states.get(APPROACHING).state == "on"
-    assert (await frames_of(hass))[0] == 4
-    assert "miss rain" in str((await refresh(hass))["radar"]["problems"])
+    assert hass.states.get(APPROACHING).state == "off"
+    count, last = await frames_of(hass)
+    assert count == 4 + 6
+    assert not is_rain(last.getpixel((400, 256)))
+    assert (await refresh(hass))["radar"]["problems"] == []
 
 
 async def test_no_maps_when_there_is_nothing_to_see(hass, radar, aioclient_mock):
