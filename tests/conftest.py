@@ -3,8 +3,12 @@
 import io
 import re
 
+import aiohttp
 from PIL import Image
 import pytest
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMockResponse,
+)
 
 from custom_components.rain_radar.clouds import CLOUDS_ABOUT_URL, CLOUDS_URL
 from custom_components.rain_radar.radar import RADAR_ZOOM, TILE, Spot
@@ -22,6 +26,29 @@ HOST = "https://tilecache.rainviewer.com"
 @pytest.fixture(autouse=True)
 def _custom_integrations(enable_custom_integrations):
     """Let Home Assistant load the integration."""
+
+
+@pytest.fixture(autouse=True)
+def _strict_answers(monkeypatch):
+    """Like a real connection, an answer can't be read after it was closed."""
+    leave, read = AiohttpClientMockResponse.__aexit__, AiohttpClientMockResponse.read
+
+    async def strict_leave(self, *args):
+        self.was_closed = True
+        return await leave(self, *args)
+
+    async def strict_read(self, *args):
+        if getattr(self, "was_closed", False):
+            raise aiohttp.ClientConnectionError("Connection closed")
+        return await read(self, *args)
+
+    async def strict_enter(self):
+        self.was_closed = False
+        return self
+
+    monkeypatch.setattr(AiohttpClientMockResponse, "__aenter__", strict_enter)
+    monkeypatch.setattr(AiohttpClientMockResponse, "__aexit__", strict_leave)
+    monkeypatch.setattr(AiohttpClientMockResponse, "read", strict_read)
 
 
 class FakeRadar:

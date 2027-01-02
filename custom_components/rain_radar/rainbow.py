@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import json
 from typing import Any
 
 import aiohttp
@@ -63,29 +64,27 @@ def _headers(key: str) -> dict[str, str]:
     return {"Ocp-Apim-Subscription-Key": key}
 
 
-async def _async_get(
-    session: aiohttp.ClientSession, key: str, url: str
-) -> aiohttp.ClientResponse:
-    """Return an answer that was read completely."""
+async def _async_get(session: aiohttp.ClientSession, key: str, url: str) -> bytes:
+    """Return what Rainbow answers."""
     try:
         async with session.get(url, headers=_headers(key), timeout=TIMEOUT) as response:
-            body = await response.read()
+            status, body = response.status, await response.read()
     except (aiohttp.ClientError, TimeoutError) as err:
         raise RainbowError(f"Rainbow did not answer: {type(err).__name__}") from err
-    if response.status == 429 or (response.status == 403 and b"quota" in body.lower()):
+    if status == 429 or (status == 403 and b"quota" in body.lower()):
         raise RainbowError("Rainbow says that its own limit is reached")
-    if response.status in (401, 403):
+    if status in (401, 403):
         raise InvalidKeyError(KEY_REFUSED)
-    if response.status != 200:
-        raise RainbowError(f"Rainbow did not answer: {response.status}")
-    return response
+    if status != 200:
+        raise RainbowError(f"Rainbow did not answer: {status}")
+    return body
 
 
 async def async_get_snapshot(session: aiohttp.ClientSession, key: str) -> int:
     """Return the time of the newest maps. This doesn't count as a request."""
-    response = await _async_get(session, key, SNAPSHOT_URL)
+    answer = await _async_get(session, key, SNAPSHOT_URL)
     try:
-        return int((await response.json(content_type=None))["snapshot"])
+        return int(json.loads(answer)["snapshot"])
     except (KeyError, TypeError, ValueError) as err:
         raise RainbowError("Unexpected answer from Rainbow") from err
 
@@ -266,9 +265,8 @@ class Rainbow:
     async def _async_get_place(self, key: str, spot: Spot) -> None:
         url = NOWCAST_URL.format(longitude=spot.longitude, latitude=spot.latitude)
         try:
-            response = await _async_get(self._session, self._key, url)
-            answer = await response.json(content_type=None)
-            self.nowcasts[key] = Nowcast.parse(dt_util.utcnow(), answer)
+            answer = await _async_get(self._session, self._key, url)
+            self.nowcasts[key] = Nowcast.parse(dt_util.utcnow(), json.loads(answer))
         except RainbowError as err:
             self._trouble[key] = str(err)
         except (KeyError, TypeError, ValueError):
@@ -321,9 +319,9 @@ class Rainbow:
             y=tile[1],
         )
         try:
-            response = await _async_get(self._session, self._key, url)
+            data = await _async_get(self._session, self._key, url)
             outlook.steps[step][tile] = await self._hass.async_add_executor_job(
-                decode_reflectivity, await response.read()
+                decode_reflectivity, data
             )
         except RainbowError as err:
             self._note(str(err))
