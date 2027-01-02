@@ -50,6 +50,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RainRadarConfigEntry) ->
 
 async def async_unload_entry(hass: HomeAssistant, entry: RainRadarConfigEntry) -> bool:
     """Unload Rain Radar."""
+    await entry.runtime_data.async_save()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

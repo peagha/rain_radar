@@ -10,6 +10,8 @@ from custom_components.rain_radar.clouds import CLOUDS_ABOUT_URL, CLOUDS_URL
 from custom_components.rain_radar.radar import RADAR_ZOOM, TILE, Spot
 from custom_components.rain_radar.rainbow import SNAPSHOT_URL
 
+NOWCASTS = re.compile(r"https://api\.rainbow\.ai/nowcast/.*")
+
 HOME = (-23.5614, -46.6560)
 LIGHT = (0x00, 0xA3, 0xE0, 0xFF)  # 20 dBZ, 0.6 mm/h
 HEAVY = (0xFF, 0x44, 0x00, 0xFF)  # 45 dBZ, 23.7 mm/h
@@ -28,7 +30,9 @@ class FakeRadar:
     def __init__(self, mock) -> None:
         self.mock = mock
 
-    def serve(self, *frames, clouds=None, covered=True, rainbow=None) -> None:
+    def serve(
+        self, *frames, clouds=None, covered=True, rainbow=None, nowcast=None
+    ) -> None:
         """Replace everything served. A frame is (time, rain) or (time, None)."""
         self.mock.clear_requests()
         past = [
@@ -45,6 +49,10 @@ class FakeRadar:
         )
         if rainbow is not None:
             self.serve_rainbow(*rainbow)
+        if nowcast is not None:
+            self.serve_nowcast(*nowcast)
+            if rainbow is None:
+                self.serve_rainbow(nowcast[0], *[[]] * 7)
         self.mock.get(
             re.compile(r"https://tile\.openstreetmap\.org/11/\d+/\d+\.png"),
             content=png(Image.new("RGB", (TILE, TILE), (200, 220, 200))),
@@ -59,6 +67,21 @@ class FakeRadar:
             'units="ISO8601" nearestValue="1">',
         )
         self.mock.get(CLOUDS_URL, content=png(image))
+
+    def serve_nowcast(self, time, rain=None, rate=5.0) -> None:
+        """Serve four hours, with rain from and until these minutes."""
+        start = int(time.timestamp()) // 60 * 60
+        first, last = rain or (0, 0)
+        forecast = [
+            {
+                "precipRate": rate if first <= minute < last else 0,
+                "precipType": "rain",
+                "timestampBegin": start + minute * 60,
+                "timestampEnd": start + minute * 60 + 60,
+            }
+            for minute in range(240)
+        ]
+        self.mock.get(NOWCASTS, json={"forecast": forecast})
 
     def serve_rainbow(self, time, *steps) -> None:
         """Serve a forecast: the rain now, and every 10 minutes after that."""

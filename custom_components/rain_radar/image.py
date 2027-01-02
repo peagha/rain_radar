@@ -50,7 +50,7 @@ class RadarImage(RainRadarEntity, ImageEntity):
 
 
 class ForecastImage(RadarImage):
-    """An animation of the last half hour, and the next hour as estimated."""
+    """An animation of the last half hour, and the next hour when there is a forecast."""
 
     _attr_content_type = "image/gif"
 

@@ -143,9 +143,9 @@ class Reading:
     arrival: datetime | None
     distance_km: float | None  # None when there is no rain in the picture
     direction: str | None
-    speed_kmh: int | None  # how fast the rain moves, None when it can't be told
-    forecast_from: str  # RAINBOW or ESTIMATE
-    ignored_pixels: int  # that echo, but never change
+    speed_kmh: int | None  # how fast the rain moves, for the estimate
+    forecast_from: str | None  # RAINBOW, ESTIMATE, or None when there is no forecast
+    ignored_pixels: int  # that echo, but are not rain
     picture: bytes
     animation: bytes
 
@@ -273,27 +273,6 @@ def sees_the_same(spot: Spot, radar: np.ndarray, other: np.ndarray) -> bool:
         if seen < share * MATCH_SEEN:
             return False
     return True
-
-
-def first_rain(
-    spot: Spot, steps: list[tuple[datetime, np.ndarray]], now: datetime
-) -> datetime | None:
-    """Return when a forecast has rain here, within the hour.
-
-    The steps are far apart, so this looks between them where the limit is reached.
-    """
-    here = distances_km(spot) <= max(spot.radius_km, spot.km_per_pixel)
-    last = now + timedelta(minutes=FORECAST_MINUTES)
-    before: tuple[datetime, float] | None = None
-    for time, rain in steps:
-        strongest = float(rain[here].max())
-        if time >= now and strongest >= spot.min_intensity:
-            if before is not None and before[1] < spot.min_intensity:
-                part = (spot.min_intensity - before[1]) / (strongest - before[1])
-                time = before[0] + (time - before[0]) * part
-            return max(time, now) if time <= last else None
-        before = (time, strongest)
-    return None
 
 
 def fixed_echoes(

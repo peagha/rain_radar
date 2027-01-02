@@ -131,6 +131,34 @@
             "name": "Satellite image time"
           }
         }
+      },
+      "rainbow_today": {
+        "name": "Rainbow quota used today",
+        "state_attributes": {
+          "requests": {
+            "name": "Requests"
+          },
+          "limit": {
+            "name": "Limit"
+          },
+          "remaining": {
+            "name": "Remaining"
+          }
+        }
+      },
+      "rainbow_month": {
+        "name": "Rainbow quota used this month",
+        "state_attributes": {
+          "requests": {
+            "name": "Requests"
+          },
+          "limit": {
+            "name": "Limit"
+          },
+          "remaining": {
+            "name": "Remaining"
+          }
+        }
       }
     },
     "button": {
@@ -154,7 +182,7 @@
     "step": {
       "init": {
         "title": "Forecast",
-        "description": "With a key from Rainbow Weather, \"Rain approaching\" and the forecast animation use its radar forecast. Without one, they use a simpler estimate. The free plan is enough: Rain Radar makes at most 250 requests a day.",
+        "description": "With a key from Rainbow Weather, \"Rain approaching\" and \"Rain expected at\" use its forecast, minute by minute for the next four hours. Without one, they use a simpler estimate. The free plan is enough: Rain Radar makes at most 250 requests a day.",
         "data": {
           "rainbow_api_key": "Rainbow Weather API key"
         },

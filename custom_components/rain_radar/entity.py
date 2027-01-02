@@ -2,13 +2,22 @@
 
 from typing import override
 
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import ATTRIBUTION, DOMAIN
 from .coordinator import RainRadarCoordinator
 from .radar import Reading
+
+
+def service_info(entry: ConfigEntry) -> DeviceInfo:
+    """The device for what is about all locations."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry.entry_id)},
+        name="Rain Radar",
+        entry_type=DeviceEntryType.SERVICE,
+    )
 
 
 def device_info(subentry: ConfigSubentry) -> DeviceInfo:

@@ -31,6 +31,12 @@
       },
       "clouds": {
         "default": "mdi:cloud-percent-outline"
+      },
+      "rainbow_today": {
+        "default": "mdi:gauge"
+      },
+      "rainbow_month": {
+        "default": "mdi:gauge"
       }
     },
     "button": {

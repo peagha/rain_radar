@@ -5,12 +5,14 @@ import io
 import json
 import re
 
+import numpy as np
 from PIL import Image
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.rain_radar.clouds import cloud_cover
 from custom_components.rain_radar.const import DOMAIN
+from custom_components.rain_radar.echoes import Echoes
 from custom_components.rain_radar.radar import (
     UnknownColorError,
     decode_reflectivity,
@@ -18,14 +20,14 @@ from custom_components.rain_radar.radar import (
     hide_weak,
     rain_rate,
 )
-from custom_components.rain_radar.rainbow import SNAPSHOT_URL
+from custom_components.rain_radar.rainbow import SNAPSHOT_URL, Rainbow
 from homeassistant.components.image import async_get_image
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
-from .conftest import HEAVY, HOME, LIGHT, blob, png
+from .conftest import HEAVY, HOME, LIGHT, NOWCASTS, blob, png
 
 PARK = (HOME[0] - 0.2, HOME[1] + 0.2)
 ZONES = {
@@ -541,7 +543,13 @@ async def test_refresh_shows_problems(hass, radar):
     assert answer["satellite"]["ok"] is False
     assert "EUMETSAT" in answer["satellite"]["error"]
     assert answer["locations"] == [
-        {"name": "Home", "covered_by_radar": True, "radar": None, "clouds": None}
+        {
+            "name": "Home",
+            "covered_by_radar": True,
+            "radar": None,
+            "rainbow": None,
+            "clouds": None,
+        }
     ]
 
 
@@ -581,129 +589,308 @@ async def with_rainbow(hass, key="secret"):
     return entry, result
 
 
-def rainbow_tiles(aioclient_mock):
-    """Return the requests that count."""
-    return [c for c in aioclient_mock.mock_calls if "/precip-global/" in str(c[1])]
+APPROACHING = "binary_sensor.home_rain_approaching"
+QUOTA = "sensor.rain_radar_rainbow_quota_used_today"
+
+
+def tiles_asked(aioclient_mock):
+    """Return the requests for maps."""
+    return [c for c in aioclient_mock.mock_calls if "color=dbz" in str(c[1])]
+
+
+def places_asked(aioclient_mock):
+    """Return the requests for the rain at one place."""
+    return [c for c in aioclient_mock.mock_calls if "/nowcast/" in str(c[1])]
+
+
+def minutes_until(hass, now):
+    """Return in how many minutes rain is expected."""
+    arrival = dt_util.parse_datetime(hass.states.get(ARRIVAL).state)
+    return (arrival - now).total_seconds() / 60
+
+
+def used(today, month=None):
+    """Return a stored count."""
+    data = {"day": dt_util.now().date().isoformat(), "today": today}
+    return {"version": 1, "data": {**data, "month": month or today}}
 
 
 async def test_rainbow_decides(hass, radar, aioclient_mock):
     """The rain on the radar passes by, but Rainbow knows that it will turn."""
     now = dt_util.utcnow()
-    frames = moving(now, 18, 24, 30, 36)
     radar.serve(
-        *frames, rainbow=(now, *(blob(east, 0) for east in (36, 34, 30, 26, 20, 12, 0)))
+        *moving(now, 18, 24, 30, 36),
+        rainbow=(now, *(blob(east, 0) for east in (36, 34, 30, 26, 20, 12, 0))),
+        nowcast=(now, (40, 90)),
     )
     _, result = await with_rainbow(hass)
     assert result["type"] == "create_entry"
-    approaching = hass.states.get("binary_sensor.home_rain_approaching")
-    assert approaching.state == "on"
-    assert approaching.attributes["source"] == "Rainbow"
-    arrival = dt_util.parse_datetime(hass.states.get(ARRIVAL).state)
-    assert 40 <= (arrival - now).total_seconds() / 60 <= 60
+    assert hass.states.get(APPROACHING).state == "on"
+    assert hass.states.get(APPROACHING).attributes["source"] == "Rainbow"
+    assert minutes_until(hass, now) == pytest.approx(40, abs=1.1)
     count, last = await frames_of(hass)
     assert count == 4 + 6
     assert is_rain(last.getpixel((256, 256)))
 
-    calls = rainbow_tiles(aioclient_mock)
-    assert calls
+    calls = tiles_asked(aioclient_mock) + places_asked(aioclient_mock)
+    assert len(places_asked(aioclient_mock)) == 1
     assert all("secret" not in str(call[1]) for call in calls)
     assert all(call[3]["Ocp-Apim-Subscription-Key"] == "secret" for call in calls)
+    # Precise enough for a radar, and not precise enough to find the front door
+    assert "/-46.66/-23.56" in str(places_asked(aioclient_mock)[0][1])
     answer = await refresh(hass)
     assert answer["forecast"]["rainbow"] == "ok"
     assert answer["forecast"]["requests_today"] == len(calls)
+    assert answer["locations"][0]["rainbow"]["strongest_mm_h"] == 5
     assert "secret" not in str(answer)
     # Nothing new, so nothing is asked again
-    assert len(rainbow_tiles(aioclient_mock)) == len(calls)
+    assert len(tiles_asked(aioclient_mock) + places_asked(aioclient_mock)) == len(calls)
 
 
-async def test_rainbow_that_misses_the_rain_is_not_used(hass, radar):
+async def test_rain_in_three_hours(hass, radar):
+    """It is expected, but not yet approaching."""
     now = dt_util.utcnow()
-    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[[]] * 7))
+    radar.serve((now, []), rainbow=(now, *[[]] * 7), nowcast=(now, (180, 200)))
     await with_rainbow(hass)
-    approaching = hass.states.get("binary_sensor.home_rain_approaching")
-    assert approaching.state == "on"  # what the radar says
-    assert approaching.attributes["source"] == "estimate"
+    assert hass.states.get(APPROACHING).state == "off"
+    assert minutes_until(hass, now) == pytest.approx(180, abs=1.1)
 
 
-async def test_rainbow_is_not_asked_when_there_is_no_rain(hass, radar, aioclient_mock):
+async def test_rain_that_is_too_weak_is_not_expected(hass, radar):
     now = dt_util.utcnow()
-    radar.serve((now, []), rainbow=(now, *[[]] * 7))
+    radar.serve((now, []), nowcast=(now, (20, 50), 0.3))
     await with_rainbow(hass)
-    assert not rainbow_tiles(aioclient_mock)
+    assert hass.states.get(APPROACHING).state == "off"
+    assert hass.states.get(ARRIVAL).state == "unknown"
+
+
+async def test_raining_now_expects_nothing(hass, radar):
+    now = dt_util.utcnow()
+    radar.serve(
+        (now, blob(0, 0)), rainbow=(now, *[blob(0, 0)] * 7), nowcast=(now, (0, 90))
+    )
+    await with_rainbow(hass)
+    assert hass.states.get(RAINING).state == "on"
+    assert hass.states.get(APPROACHING).state == "off"
+    assert hass.states.get(ARRIVAL).state == "unknown"
+
+
+async def test_no_estimate_when_rainbow_fails(hass, radar, aioclient_mock):
+    """The radar would say that rain is coming, but a guess is not what was asked."""
+    now = dt_util.utcnow()
+    radar.serve(*moving(now, 48, 42, 36, 30))
+    aioclient_mock.get(SNAPSHOT_URL, json={"snapshot": int(now.timestamp())})
+    aioclient_mock.get(NOWCASTS, status=500)
+    await with_rainbow(hass)
+    assert hass.states.get(APPROACHING).state == "unknown"
+    assert hass.states.get(APPROACHING).attributes["source"] is None
+    assert (await frames_of(hass))[0] == 4  # only the radar
+    assert "500" in (await refresh(hass))["forecast"]["rainbow"]
+
+
+async def test_old_forecast_covers_a_failure(hass, radar, aioclient_mock, freezer):
+    now = dt_util.utcnow()
+    radar.serve((now, []), nowcast=(now, (100, 130)))
+    await with_rainbow(hass)
+    assert hass.states.get(APPROACHING).state == "off"
+    for minutes, state in ((61, "on"), (70, "unknown")):
+        freezer.tick(timedelta(minutes=minutes))
+        later_now = dt_util.utcnow()
+        radar.serve((later_now, []))
+        aioclient_mock.get(NOWCASTS, status=500)
+        aioclient_mock.get(SNAPSHOT_URL, status=500)
+        await later(hass, freezer, minutes=3)
+        assert hass.states.get(APPROACHING).state == state
+
+
+@pytest.mark.parametrize(
+    ("rain", "nowcast", "expected"),
+    [([], None, 2), (blob(30, 0), None, 9), ([], (150, 200), 7)],
+    ids=["dry", "rain on the radar", "rain later"],
+)
+async def test_asks_more_often_when_it_matters(
+    hass, radar, aioclient_mock, freezer, rain, nowcast, expected
+):
+    """In an hour and a half, from noon when there is enough to spend."""
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=12))
+    asked = 0
+    start = dt_util.utcnow()
+    for number in range(45):
+        now = dt_util.utcnow()
+        until = nowcast and [
+            minute - int((now - start).total_seconds() / 60) for minute in nowcast
+        ]
+        radar.serve((now, rain), nowcast=(now, until))
+        if number:
+            await later(hass, freezer, minutes=2)
+        else:
+            await with_rainbow(hass)
+        asked += len(places_asked(aioclient_mock))
+    assert asked == pytest.approx(expected, abs=1)
+
+
+async def test_never_runs_out_on_a_rainy_day(hass, radar, aioclient_mock, freezer):
+    """Rain everywhere, from midnight to midnight."""
+    await hass.config.async_set_time_zone("America/Sao_Paulo")
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(days=1, minutes=1))
+    now = dt_util.utcnow()
+    radar.serve((now, blob(0, 0)), nowcast=(now, (0, 240)))
+    await setup(hass, zones=("zone.home", "zone.park"))
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    rainbow = Rainbow(hass, "secret")
+    spots = dict(entry.runtime_data.spots)
+    asked, longest, last = 0, timedelta(0), None
+    day = dt_util.now().date()
+    while dt_util.now().date() == day:
+        now = dt_util.utcnow()
+        before = rainbow.budget.today
+        radar.serve(
+            (now, []), nowcast=(now, (0, 240)), rainbow=(now, *[blob(0, 0)] * 7)
+        )
+        await rainbow.async_update_places(spots, set(spots))
+        if rainbow.budget.today > before:
+            asked += 1
+            longest = max(longest, now - (last or now))
+            last = now
+        if not now.minute % 10:
+            await rainbow.async_update_maps(list(spots.values()), len(spots))
+        assert "Today's Rainbow requests are used up" not in rainbow.problems
+        freezer.tick(timedelta(minutes=2))
+    assert longest <= timedelta(minutes=24)
+    assert 200 <= rainbow.budget.today <= 250
+    await rainbow.async_update_places(spots, set(spots))
+    assert rainbow.budget.today == 2  # a new day
 
 
 async def test_rainbow_daily_limit(hass, radar, aioclient_mock, hass_storage):
     now = dt_util.utcnow()
-    hass_storage["rain_radar.requests"] = {
-        "version": 1,
-        "data": {"day": dt_util.now().date().isoformat(), "requests": 249},
-    }
-    rain = blob(30, 0)
-    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[rain] * 7))
+    hass_storage["rain_radar.rainbow"] = used(250)
+    radar.serve(
+        *moving(now, 48, 42, 36, 30),
+        rainbow=(now, *[blob(30, 0)] * 7),
+        nowcast=(now, (10, 20)),
+    )
     await with_rainbow(hass)
-    assert not rainbow_tiles(aioclient_mock)
-    approaching = hass.states.get("binary_sensor.home_rain_approaching")
-    assert approaching.attributes["source"] == "estimate"
+    assert not places_asked(aioclient_mock)
+    assert not tiles_asked(aioclient_mock)
+    assert hass.states.get(APPROACHING).state == "unknown"
+    assert "used up" in (await refresh(hass))["forecast"]["rainbow"]
+    assert hass.states.get(QUOTA).state == "100.0"
 
 
-async def test_rainbow_uses_fewer_steps_when_a_lot_was_used(
-    hass, radar, aioclient_mock, hass_storage
+async def test_places_go_before_the_animation(
+    hass, radar, aioclient_mock, hass_storage, freezer
 ):
+    """What is left is only enough for the forecast of the places."""
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=12))
     now = dt_util.utcnow()
+    hass_storage["rain_radar.rainbow"] = used(225)
+    radar.serve(
+        *moving(now, 42, 36, 24, 15),
+        rainbow=(now, *[blob(15, 0)] * 7),
+        nowcast=(now, (10, 20)),
+    )
+    await with_rainbow(hass)
+    assert places_asked(aioclient_mock)
+    assert not tiles_asked(aioclient_mock)
+    assert hass.states.get(APPROACHING).state == "on"
+
+
+async def test_quota_sensors(hass, radar, aioclient_mock, hass_storage):
+    """The count of the version before is part of this month."""
+    now = dt_util.utcnow()
+    day = dt_util.now().date().isoformat()
     hass_storage["rain_radar.requests"] = {
         "version": 1,
-        "data": {"day": dt_util.now().date().isoformat(), "requests": 130},
+        "data": {"day": day, "requests": 249},
     }
-    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[blob(30, 0)] * 7))
+    radar.serve((now, []), nowcast=(now,))
     await with_rainbow(hass)
-    steps = {str(c[1]).split("/")[-4] for c in rainbow_tiles(aioclient_mock)}
-    assert steps == {"0", "1200", "2400", "3600"}
-    count, _ = await frames_of(hass)
-    assert count == 4 + 3
+    today = hass.states.get(QUOTA)
+    assert today.state == "0.4"
+    assert today.attributes["requests"] == 1
+    assert today.attributes["limit"] == 250
+    assert today.attributes["remaining"] == 249
+    month = hass.states.get("sensor.rain_radar_rainbow_quota_used_this_month")
+    assert month.attributes["requests"] == 250
+    assert month.state == "2.5"
+    assert hass_storage["rain_radar.rainbow"]["data"]["month"] == 250
 
 
-async def test_new_rainbow_forecast_without_a_new_radar_frame(hass, radar, freezer):
+async def test_no_quota_sensors_without_a_key(hass, radar):
+    radar.serve((dt_util.utcnow(), []))
+    await setup(hass)
+    assert hass.states.get(QUOTA) is None
+
+
+async def test_rainbow_monthly_limit_is_not_a_wrong_key(hass, radar, aioclient_mock):
+    now = dt_util.utcnow()
+    radar.serve((now, []))
+    aioclient_mock.get(SNAPSHOT_URL, json={"snapshot": int(now.timestamp())})
+    aioclient_mock.get(NOWCASTS, status=403, text="Out of call volume quota.")
+    await with_rainbow(hass)
+    assert "own limit" in (await refresh(hass))["forecast"]["rainbow"]
+
+
+async def test_key_that_stops_working(hass, radar, aioclient_mock, caplog, freezer):
+    """It is in the log once, not at every update."""
+    now = dt_util.utcnow()
+    radar.serve((now, []), nowcast=(now,))
+    await with_rainbow(hass)
+    radar.serve((now, []))
+    aioclient_mock.get(NOWCASTS, status=401)
+    for _ in range(40):
+        await later(hass, freezer, minutes=2, seconds=1)
+    assert caplog.text.count("does not accept the key") == 1
+    assert "-46.6" not in caplog.text
+
+
+async def test_maps_that_miss_the_rain_are_not_drawn(hass, radar):
+    """What Rainbow says about the place still counts."""
+    now = dt_util.utcnow()
+    radar.serve(
+        *moving(now, 30, 25, 20, 15), rainbow=(now, *[[]] * 7), nowcast=(now, (30, 50))
+    )
+    await with_rainbow(hass)
+    assert hass.states.get(APPROACHING).state == "on"
+    assert (await frames_of(hass))[0] == 4
+    assert "miss rain" in str((await refresh(hass))["radar"]["problems"])
+
+
+async def test_no_maps_when_there_is_nothing_to_see(hass, radar, aioclient_mock):
+    now = dt_util.utcnow()
+    radar.serve((now, []), rainbow=(now, *[[]] * 7), nowcast=(now,))
+    await with_rainbow(hass)
+    assert not tiles_asked(aioclient_mock)
+
+
+async def test_new_maps_without_a_new_radar_frame(hass, radar, freezer):
     """Rainbow is often a bit later than the radar."""
     now = dt_util.utcnow()
-    frames = moving(now, 30, 30, 30, 30)
-    radar.serve(*frames, rainbow=(now - timedelta(minutes=10), *[blob(30, 0)] * 7))
+    frames = moving(now, 30, 25, 20, 15)
+    old = now - timedelta(minutes=10)
+    radar.serve(*frames, rainbow=(old, *[blob(15, 0)] * 7), nowcast=(now,))
     await with_rainbow(hass)
-    assert hass.states.get("binary_sensor.home_rain_approaching").state == "off"
-    count, _ = await frames_of(hass)
-    assert count == 4 + 5  # its first two steps are not in the future
-
-    radar.serve(
-        *frames, rainbow=(now, *(blob(east, 0) for east in (30, 25, 20, 15, 10, 5, 0)))
-    )
+    assert (await frames_of(hass))[0] == 4 + 5  # the first step is not in the future
+    radar.serve(*frames, rainbow=(now, *[blob(15, 0)] * 7), nowcast=(now,))
     await later(hass, freezer, minutes=3)
-    assert hass.states.get("binary_sensor.home_rain_approaching").state == "on"
+    assert (await frames_of(hass))[0] == 4 + 6
 
 
-async def test_rainbow_failures_do_not_use_up_the_limit(
+async def test_failed_maps_do_not_use_up_the_limit(
     hass, radar, aioclient_mock, freezer
 ):
     now = dt_util.utcnow()
-    radar.serve(*moving(now, 48, 42, 36, 30))
+    radar.serve(*moving(now, 30, 25, 20, 15))
+    radar.serve_nowcast(now)
     aioclient_mock.get(SNAPSHOT_URL, json={"snapshot": int(now.timestamp())})
     aioclient_mock.get(re.compile(r"https://api\.rainbow\.ai/.*color.*"), status=500)
     await with_rainbow(hass)
-    per_try = len(rainbow_tiles(aioclient_mock))
+    per_try = len(tiles_asked(aioclient_mock))
+    assert per_try
     for _ in range(4):
         await later(hass, freezer, minutes=2, seconds=5)
-    assert len(rainbow_tiles(aioclient_mock)) == 2 * per_try
-    approaching = hass.states.get("binary_sensor.home_rain_approaching")
-    assert approaching.attributes["source"] == "estimate"
-
-
-async def test_rainbow_down_leaves_the_rest_alone(hass, radar, aioclient_mock):
-    now = dt_util.utcnow()
-    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[[]] * 7))
-    await with_rainbow(hass)
-    radar.serve(*moving(now + timedelta(minutes=10), 42, 36, 30, 24))
-    aioclient_mock.get(SNAPSHOT_URL, status=500)
-    answer = await refresh(hass)
-    assert "500" in answer["forecast"]["rainbow"]
-    assert hass.states.get("binary_sensor.home_rain_approaching").state == "on"
+    assert len(tiles_asked(aioclient_mock)) == 2 * per_try
 
 
 @pytest.mark.parametrize(
@@ -719,7 +906,7 @@ async def test_rainbow_key_is_checked(hass, radar, aioclient_mock, status, error
 
 async def test_rainbow_key_can_be_removed(hass, radar):
     now = dt_util.utcnow()
-    radar.serve((now, []), rainbow=(now, *[[]] * 7))
+    radar.serve((now, []), nowcast=(now,))
     entry, _ = await with_rainbow(hass)
     assert entry.options == {"rainbow_api_key": "secret"}
     flow = await hass.config_entries.options.async_init(entry.entry_id)
@@ -809,25 +996,90 @@ async def test_hill_does_not_hold_back_the_rain(hass, radar):
     assert hass.states.get("binary_sensor.home_rain_approaching").state == "on"
 
 
-async def test_hill_does_not_rule_out_rainbow(hass, radar):
+async def test_hill_does_not_rule_out_the_maps(hass, radar):
     """Rainbow filters hills out, which is not the same as missing rain."""
     now = dt_util.utcnow()
     hills = [*hill(-20, 0), *hill(-20, 20), *hill(0, 20)]
     radar.serve(
         *((now - timedelta(minutes=10 * i), hills) for i in (3, 2, 1, 0)),
         rainbow=(now, *[[]] * 7),
+        nowcast=(now, (20, 40)),
     )
     await with_rainbow(hass)
-    approaching = hass.states.get("binary_sensor.home_rain_approaching")
-    assert approaching.state == "off"
-    assert approaching.attributes["source"] == "Rainbow"
-    assert (await refresh(hass))["radar"]["problems"] == []
+    assert (await frames_of(hass))[0] == 4 + 6
 
 
-async def test_reason_against_rainbow_stays_visible(hass, radar):
+def tower(rng, rain):
+    """Add an echo that flickers, like those of a city."""
+    rain = rain.copy()
+    patch = rng.random((6, 8)) < 0.6
+    rain[60:66, 58:66] = np.maximum(
+        rain[60:66, 58:66], patch * rng.uniform(0.5, 2.5, (6, 8))
+    )
+    return rain
+
+
+def taught(rng, frames=150):
+    """Return what is learned from dry days with a shower now and then."""
+    echoes, time = Echoes(), dt_util.utcnow()
+    for number in range(frames):
+        rain = np.zeros((128, 128))
+        if number % 30 == 0:
+            y, x = rng.integers(0, 110, 2)
+            rain[y : y + 15, x : x + 15] = 10
+        echoes.learn(time + timedelta(minutes=10 * number), tower(rng, rain))
+    return echoes
+
+
+def test_learns_echoes_that_flicker():
+    rng = np.random.default_rng(1)
+    echoes = taught(rng)
+    dry = tower(rng, np.zeros((128, 128)))
+    left = (dry >= 0.5) & ~echoes.find(dry, 0.5)
+    assert left.sum() == 0
+    assert not taught(rng, 50).find(dry, 0.5).any()  # too early to tell
+
+
+def test_real_rain_over_such_a_place_counts():
+    rng = np.random.default_rng(2)
+    echoes = taught(rng)
+    strong = np.zeros((128, 128))
+    strong[55:72, 50:72] = 15
+    assert not echoes.find(strong, 0.5).any()
+    # Weak, but everywhere around it too
+    wide = tower(rng, np.full((128, 128), 1.0))
+    assert not echoes.find(wide, 0.5).any()
+
+
+def test_a_rainy_week_teaches_nothing():
+    rng = np.random.default_rng(3)
+    echoes, time = taught(rng), dt_util.utcnow() + timedelta(days=9)
+    frames = echoes.frames
+    for number in range(1000):
+        echoes.learn(time + timedelta(minutes=10 * number), np.ones((128, 128)))
+    assert echoes.frames == frames
+
+
+async def test_what_was_learned_survives_a_restart(hass, radar, hass_storage):
     now = dt_util.utcnow()
-    radar.serve(*moving(now, 48, 42, 36, 30), rainbow=(now, *[[]] * 7))
-    await with_rainbow(hass)
-    for _ in range(2):
-        problems = (await refresh(hass))["radar"]["problems"]
-        assert problems == ["Rainbow misses rain that the radar shows"]
+    radar.serve((now, []))
+    entry = await setup(hass)
+    (key,) = entry.runtime_data.spots
+    rng = np.random.default_rng(4)
+    echoes = entry.runtime_data._echoes[key] = taught(rng)
+    dry = tower(rng, np.zeros((128, 128)))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    again = entry.runtime_data._echoes[key]
+    assert again is not echoes
+    assert again.frames >= echoes.frames
+    assert (again.find(dry, 0.5) == echoes.find(dry, 0.5)).all()
+
+
+async def test_broken_storage_starts_again(hass, radar, hass_storage):
+    hass_storage["rain_radar.echoes"] = {
+        "version": 1,
+        "data": {"6033,9287": {"frames": 99, "share": "!", "strength": ""}},
+    }
+    radar.serve((dt_util.utcnow(), [(*HOME, HEAVY)]))
+    await setup(hass)
+    assert hass.states.get(RAINING).state == "on"

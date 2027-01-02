@@ -131,6 +131,34 @@
             "name": "Horário da imagem do satélite"
           }
         }
+      },
+      "rainbow_today": {
+        "name": "Cota da Rainbow usada hoje",
+        "state_attributes": {
+          "requests": {
+            "name": "Consultas"
+          },
+          "limit": {
+            "name": "Limite"
+          },
+          "remaining": {
+            "name": "Restantes"
+          }
+        }
+      },
+      "rainbow_month": {
+        "name": "Cota da Rainbow usada no mês",
+        "state_attributes": {
+          "requests": {
+            "name": "Consultas"
+          },
+          "limit": {
+            "name": "Limite"
+          },
+          "remaining": {
+            "name": "Restantes"
+          }
+        }
       }
     },
     "button": {
@@ -154,7 +182,7 @@
     "step": {
       "init": {
         "title": "Previsão",
-        "description": "Com uma chave da Rainbow Weather, \"Chuva se aproximando\" e a animação usam a previsão de radar dela. Sem chave, usam uma estimativa mais simples. O plano gratuito basta: o Rain Radar faz no máximo 250 consultas por dia.",
+        "description": "Com uma chave da Rainbow Weather, \"Chuva se aproximando\" e \"Chuva prevista para\" usam a previsão dela, minuto a minuto para as próximas quatro horas. Sem chave, usam uma estimativa mais simples. O plano gratuito basta: o Rain Radar faz no máximo 250 consultas por dia.",
         "data": {
           "rainbow_api_key": "Chave de API da Rainbow Weather"
         },

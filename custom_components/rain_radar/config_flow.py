@@ -5,7 +5,6 @@ A location is a Home Assistant zone, or a point picked on the map.
 
 from typing import Any, override
 
-import aiohttp
 import probatio
 
 from homeassistant.config_entries import (
@@ -48,7 +47,7 @@ from .const import (
     DOMAIN,
     SUBENTRY_LOCATION,
 )
-from .rainbow import InvalidKeyError, async_get_snapshot
+from .rainbow import InvalidKeyError, RainbowError, async_get_snapshot
 
 MAX_RADIUS_M = 25000
 
@@ -191,7 +190,7 @@ class RainRadarOptionsFlow(OptionsFlow):
                 await async_get_snapshot(async_get_clientsession(self.hass), key)
             except InvalidKeyError:
                 errors["base"] = "invalid_key"
-            except aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError:
+            except RainbowError:
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(data={CONF_RAINBOW_KEY: key})

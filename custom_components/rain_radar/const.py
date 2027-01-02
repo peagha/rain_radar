@@ -24,6 +24,13 @@ MAX_DOWNLOADS = 40
 
 # Rainbow's free plan has 10,000 requests a month. This leaves room for other uses.
 RAINBOW_DAILY_REQUESTS = 250
+RAINBOW_MONTHLY_REQUESTS = 10_000
+# How often to ask for the forecast of a location, when enough requests are left
+RAINBOW_MIN_INTERVAL = timedelta(minutes=10)  # Rainbow makes one every 10 minutes
+RAINBOW_DRY_INTERVAL = timedelta(hours=1)
+# When to ask more often: rain on the radar within this distance, or rain coming soon
+RAINBOW_NEAR_KM = 50
+RAINBOW_SOON = timedelta(hours=2)
 
 # The satellite takes an image every 15 minutes, which is ready 20 to 30 minutes later
 CLOUDS_UPDATE_INTERVAL = timedelta(minutes=10)

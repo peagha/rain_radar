@@ -15,7 +15,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, RAINBOW_DAILY_REQUESTS
+from .const import DOMAIN, RAINBOW_DAILY_REQUESTS, RAINBOW_MONTHLY_REQUESTS
 from .coordinator import RainRadarCoordinator
 
 ACTION_REFRESH = "refresh"
@@ -70,10 +70,25 @@ def _forecast(coordinator: RainRadarCoordinator) -> dict[str, Any]:
         return {"rainbow": "no key"}
     outlook = rainbow.outlook
     return {
-        "rainbow": rainbow.problem or "ok",
-        "newest": _when(outlook.time(0)) if outlook else None,
-        "requests_today": rainbow.requests_today,
+        "rainbow": "; ".join(rainbow.problems) or "ok",
+        "requests_today": rainbow.budget.today,
         "daily_limit": RAINBOW_DAILY_REQUESTS,
+        "requests_this_month": rainbow.budget.this_month,
+        "monthly_limit": RAINBOW_MONTHLY_REQUESTS,
+        "newest_maps": _when(outlook.time(0)) if outlook else None,
+    }
+
+
+def _nowcast(coordinator: RainRadarCoordinator, key: str) -> dict[str, Any] | None:
+    """Return what Rainbow expects at a location."""
+    now = dt_util.utcnow()
+    rainbow = coordinator.rainbow
+    if rainbow is None or (nowcast := rainbow.nowcast(key, now)) is None:
+        return None
+    return {
+        "made": _when(nowcast.made),
+        "until": f"{dt_util.as_local(nowcast.minutes[-1][0]):%H:%M}",
+        "strongest_mm_h": round(nowcast.strongest(now), 1),
     }
 
 
@@ -116,6 +131,7 @@ def _location(coordinator: RainRadarCoordinator, key: str) -> dict[str, Any]:
             "forecast_from": reading.forecast_from,
             "ignored_echoes": reading.ignored_pixels,
         },
+        "rainbow": _nowcast(coordinator, key),
         "clouds": clouds
         and {"time": _when(clouds.time), "cover_percent": clouds.cover},
     }
